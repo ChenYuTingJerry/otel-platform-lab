@@ -126,8 +126,10 @@ metric labels, log index labels, and histogram buckets.
 
 ## 3. You need RED metrics but you cannot change 40 apps
 
-**The problem.** You want request rate, error rate, and duration for every service.
-You cannot realistically ask 40 teams to add instrumentation code, agree on metric
+**The problem.** You want request rate, errors, and duration for every service.
+That is what RED stands for, and the three numbers together describe any service
+that answers requests (see [`signal-strategy.md`](signal-strategy.md)). You
+cannot realistically ask 40 teams to add instrumentation code, agree on metric
 names, and ship it.
 
 **Where it shows up.** Every "we need a service dashboard" and "we need SLOs"

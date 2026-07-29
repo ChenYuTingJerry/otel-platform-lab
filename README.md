@@ -7,8 +7,9 @@ day one.
 
 Current stage: Step 8 done. All three signals flow through the Collector to their
 backends (traces to Tempo, logs to Loki, metrics to Mimir), a FastAPI sample app
-is auto-instrumented by the operator, RED and platform-health alerts run in the
-Mimir ruler, and KEDA scales the app on its request rate. As of Step 8 a second
+is auto-instrumented by the operator, RED (rate, errors, duration) and
+platform-health alerts run in the Mimir ruler, and KEDA scales the app on its
+request rate. As of Step 8 a second
 backend rests at zero off-peak and wakes on the first request through the KEDA
 HTTP Add-on. The platform both observes the app and acts on what it observes.
 
