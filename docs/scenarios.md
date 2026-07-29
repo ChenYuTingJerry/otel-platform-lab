@@ -1,7 +1,7 @@
 # Scenarios
 
 The other docs in this repo are indexed the way the work happened. `README.md`
-goes by build order (Step 0 to Step 6b). `docs/adr/` goes by decision number. Both
+goes by build order (Step 0 to Step 8). `docs/adr/` goes by decision number. Both
 are useful when you are building.
 
 Neither is useful when a problem shows up. A problem does not arrive as "Step 4b"
@@ -14,7 +14,7 @@ options, what this lab picked, what that cost, and the detail that bit us. The
 lab is only where the answer was built and checked. The reasoning is meant to
 travel to other systems.
 
-Nine scenarios:
+Ten scenarios:
 
 1. [Every app knows every backend](#1-every-app-knows-every-backend)
 2. [High-cardinality data lands in the wrong signal](#2-high-cardinality-data-lands-in-the-wrong-signal)
@@ -24,7 +24,8 @@ Nine scenarios:
 6. [Nothing watches the monitoring system](#6-nothing-watches-the-monitoring-system)
 7. [Reaching for a DaemonSet you do not need](#7-reaching-for-a-daemonset-you-do-not-need)
 8. [Argo says Healthy and the system is broken](#8-argo-says-healthy-and-the-system-is-broken)
-9. [Deciding what not to build](#9-deciding-what-not-to-build)
+9. [Scaling on a signal you already collect](#9-scaling-on-a-signal-you-already-collect)
+10. [Deciding what not to build](#10-deciding-what-not-to-build)
 
 ---
 
@@ -471,7 +472,80 @@ a *fresh* pod, which is the path that actually regressed.
 
 ---
 
-## 9. Deciding what not to build
+## 9. Scaling on a signal you already collect
+
+**The problem.** Autoscaling needs an input. The usual default is CPU, because it
+is what the Horizontal Pod Autoscaler ships with. But CPU is a proxy. What you
+care about is load, and for a request service that is the request rate, which the
+telemetry pipeline already measures. The question is whether you can feed that
+number back to a scaler, and what you take on when you do.
+
+**Where it shows up.** The first time CPU-based scaling misfires: a service that
+is busy but not CPU-bound never scales up, or one doing background work scales up
+on load with no user waiting behind it. Also the first time someone asks for
+scale-to-zero, which CPU can never deliver, because a resting pod still has to
+exist to report CPU.
+
+**Frame it as a boundary decision.** An autoscaler is the first thing in this lab
+that does not just observe telemetry, it **consumes** telemetry in order to act.
+That is the BOUNDARY line from Scenario 10. Pulling it across is a deliberate
+choice: the platform owns the scaling policy, the runtime owns the replica count,
+and the two must not fight.
+
+**What this lab does.** Two KEDA patterns, on purpose, because they answer two
+different shapes of load:
+
+- **Reactive metric, 1 to N (Step 7, [ADR 020](adr/020-autoscaling-via-keda-prometheus-scaler.md)).**
+  KEDA reads sample-api's request rate from Mimir and scales it between 1 and 5
+  replicas. The signal is the span-derived rate the pipeline already produces
+  (Scenario 3), so scaling costs the app nothing new.
+- **Request-path hold, 0 to 1 (Step 8, [ADR 021](adr/021-scale-to-zero-via-keda-http-addon.md)).**
+  The KEDA HTTP Add-on rests offpeak-api at zero and wakes it on the first
+  request, holding that request in an interceptor during the cold start so it is
+  served, not dropped. A reactive metric can never do this: at zero replicas
+  there is no traffic to measure, so the metric is always zero and nothing ever
+  triggers the wake.
+
+The two are not redundant. One is for a service that bursts, the other for one
+that idles all the way down.
+
+**The GitOps gotcha, and it is a sharp one.** A Kubernetes field can have only one
+owner. If the Deployment's `replicas` is in git, Argo's `selfHeal` keeps resetting
+it to the committed value while the HPA keeps setting it back, and they fight
+forever. The fix is to remove `replicas` from the manifest entirely, so Argo has
+nothing to diff on `/spec/replicas` and the HPA owns it cleanly. This is easy to
+miss because it only shows up once both GitOps and an autoscaler manage the same
+object.
+
+**The metric-window gotcha.** The span-derived rate lands in Mimir roughly every
+two minutes. A scaler querying `rate(...[1m])` therefore often reads an *empty*
+result, not a low one, and an empty query looks to the scaler like no load. The
+window had to be `[5m]` so every evaluation covers at least one data point. A
+scaler reading an empty metric does not error. It just quietly scales down.
+
+**What it costs.** Scaling now depends on the observability stack. If Mimir is
+unreachable, the reactive scaler is flying blind. This couples a runtime behaviour
+(how many replicas run) to the health of the metrics pipeline, which used to be
+only an observation path. That is a real new dependency, and it is the price of
+scaling on your own telemetry rather than on local CPU.
+
+There is also the "who observes the scaler" question, and Step 8 closes it rather
+than leaving it open. The HTTP Add-on's interceptor pushes its own request metrics
+over OTLP (through `extraEnvs`), so the scaling layer is itself observed through
+the same pipeline, with no scrape path added. The one catch worth writing down:
+that OTLP export is HTTP-only, so its endpoint is the Collector's 4318 port, not
+the 4317 the gRPC clients use. Point it at 4317 and the metric silently never
+arrives.
+
+**Takeaway.** The best autoscaling signal is often one you already collect for
+observability, so feeding it back to a scaler is cheap. But it is a boundary
+crossing, not a free add-on. You take on a new dependency (the scaler now needs
+the metrics pipeline), and you have to settle who owns the replica count before
+GitOps and the autoscaler start fighting over it.
+
+---
+
+## 10. Deciding what not to build
 
 **The problem.** The hardest scoping question is not what to add. It is where the
 platform stops. Without a rule, scope creeps by a series of individually reasonable
@@ -516,17 +590,12 @@ missing:
   already covered by `k8s_cluster` at the workload level. Only the drift part is
   deferred.
 
-Autoscaling used to sit on this list. Step 7 pulled it across the boundary on
-purpose (KEDA scales the app on its request rate, ADR 020), so it is now a built
-BOUNDARY capability rather than a deferred one. Safe scale-to-zero was the next
-deferred item under it, on ADR 020's revisit trigger. Step 8 built that too: the
-KEDA HTTP Add-on rests a second backend at zero and wakes it on the first request
-(ADR 021). Two autoscaling patterns now coexist on purpose, a reactive metric for
-a service that bursts and a request-path hold for one that idles to zero. The one
-worry ADR 020 had, that the Add-on's own metrics were Prometheus-only and the lab
-has no scrape path, was avoided rather than accepted: the interceptor pushes its
-metrics over OTLP through `extraEnvs`, so the scaling layer is observed without a
-scrape mechanism.
+Autoscaling used to sit on this list, and it is the clearest example of the
+boundary being a lever rather than a wall. Step 7 pulled it across on purpose, so
+it is now a built BOUNDARY capability rather than a deferred one. Scenario 9 tells
+that story in full: the two KEDA patterns, who owns the replica count, and the
+gotchas. The short version for this list is that autoscaling moved from "not built"
+to "built on purpose, with the cost written down".
 
 **Takeaway.** A platform is defined as much by its refusals as by its features. An
 undocumented gap is a blind spot. The same gap, written down with the condition that
@@ -540,7 +609,7 @@ Every scenario above compresses an ADR or two. When the compressed version is no
 enough:
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) for the runtime and GitOps diagrams, and a
-  one-line summary of all 19 decisions.
+  one-line summary of all 21 decisions.
 - [`signal-strategy.md`](signal-strategy.md) for how logs, metrics, and traces
   divide the work.
 - [`adr/`](adr/) for the full context, the alternatives that were rejected, and the
