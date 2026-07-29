@@ -1,0 +1,90 @@
+## A small two-step workflow, the thing Step 9a actually observes.
+##
+## It exists to produce batch-shaped telemetry, not to model real training work.
+## Two steps, both short, so the run finishes in well under a minute. That
+## shortness is deliberate: SDK exporters are batched on a timer (the metrics
+## export interval defaults to 60s), so a task that finishes quickly can exit
+## before its first export fires. Whether a short pod's own telemetry arrives at
+## all is one of the things this step measures rather than assumes.
+##
+## A WorkflowTemplate, NOT a Workflow. A Workflow is a single run: it completes,
+## Argo garbage-collects it, Argo CD notices the resource is missing and
+## recreates it, and the cluster ends up running the same job forever. A
+## template is a declarative resource that just sits there, which is what
+## GitOps can own. Runs are submitted from it (`argo submit --from`, or
+## `kubectl create` of a Workflow that references it), and those runs are
+## deliberately not in git.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: batch-demo
+  namespace: argo
+spec:
+  ## The ServiceAccount the chart creates for us (workflow.serviceAccount in
+  ## k8s/manifests/argo-workflows/values.yaml). argoexec needs it to patch
+  ## workflowtaskresults, which is how a step reports its outcome back to the
+  ## controller. Without it a workflow looks stuck rather than failed.
+  serviceAccountName: argo-workflow
+
+  ## Clean up completed runs after an hour. Long enough to inspect a run by
+  ## hand after a verification failure, short enough that repeated runs do not
+  ## pile up on a laptop cluster.
+  ##
+  ## Pods are NOT garbage-collected separately (no podGC strategy), because the
+  ## verification reads the injected trace context off a real workflow pod, and
+  ## that requires the pod object to still exist.
+  ttlStrategy:
+    secondsAfterCompletion: 3600
+
+  entrypoint: pipeline
+  templates:
+    - name: pipeline
+      steps:
+        - - name: prepare
+            template: run
+            arguments:
+              parameters:
+                - name: label
+                  value: prepare
+                - name: seconds
+                  value: "5"
+        - - name: train
+            template: run
+            arguments:
+              parameters:
+                - name: label
+                  value: train
+                - name: seconds
+                  value: "10"
+
+    - name: run
+      inputs:
+        parameters:
+          - name: label
+          - name: seconds
+      container:
+        image: busybox:1.36
+        command: [sh, -c]
+        args:
+          - |
+            echo "step={{inputs.parameters.label}} starting"
+            # Argo injects the W3C trace context into every container as an
+            # environment variable, using its own carrier that uppercases the
+            # header name (traceparent -> TRACEPARENT). Printing it here makes
+            # the hand-off visible in the step's own log, next to the trace the
+            # controller reports for the same run.
+            #
+            # Nothing standard reads this. The OpenTelemetry propagators spec
+            # defines no environment-variable carrier, so an auto-instrumented
+            # workload will not pick it up and join the trace on its own. That
+            # gap is the subject of the next step; for now the value is only
+            # observed, not used.
+            echo "TRACEPARENT=${TRACEPARENT:-<unset>}"
+            sleep {{inputs.parameters.seconds}}
+            echo "step={{inputs.parameters.label}} done"
+        resources:
+          requests:
+            cpu: 20m
+            memory: 32Mi
+          limits:
+            memory: 64Mi

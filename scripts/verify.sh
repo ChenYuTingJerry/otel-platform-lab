@@ -803,6 +803,149 @@ verify_step8() {
     '"metric"' "$icept_resp"
 }
 
+verify_step9a() {
+  echo "Step 9a - Argo Workflows batch telemetry:"
+
+  # Two Applications: the chart (wave 3) and the sample WorkflowTemplate (wave 4).
+  local appstate
+  appstate=$($KUBECTL -n argocd get application argo-workflows \
+    -o jsonpath='{.status.sync.status}/{.status.health.status}' 2>/dev/null)
+  assert_eq "argo-workflows Application Synced/Healthy" "Synced/Healthy" "$appstate"
+
+  appstate=$($KUBECTL -n argocd get application argo-workflow-samples \
+    -o jsonpath='{.status.sync.status}/{.status.health.status}' 2>/dev/null)
+  assert_eq "argo-workflow-samples Application Synced/Healthy" "Synced/Healthy" "$appstate"
+
+  # The controller is a Deployment, not a StatefulSet.
+  local ready
+  ready=$($KUBECTL -n argo get deploy argo-workflows-workflow-controller \
+    -o jsonpath='{.status.availableReplicas}' 2>/dev/null)
+  assert_ge "workflow-controller Deployment available" 1 "$ready"
+
+  # The CRDs come from the chart's pre-install hook Job, not from Argo CD's
+  # desired state, so assert them directly rather than trusting the Application.
+  local crd
+  crd=$($KUBECTL get crd workflowtemplates.argoproj.io \
+    -o jsonpath='{.metadata.name}' 2>/dev/null)
+  assert_eq "Workflow CRDs installed by the hook Job" "workflowtemplates.argoproj.io" "$crd"
+
+  # The template Argo CD manages. Runs are submitted from it, and are
+  # deliberately not in git (a completed Workflow would be GC'd and recreated).
+  local tmpl
+  tmpl=$($KUBECTL -n argo get workflowtemplate batch-demo \
+    -o jsonpath='{.metadata.name}' 2>/dev/null)
+  assert_eq "batch-demo WorkflowTemplate present" "batch-demo" "$tmpl"
+
+  # Submit one run. `kubectl create` (not apply) with generateName, so repeated
+  # verification runs do not collide on a name.
+  $KUBECTL -n argo delete workflow -l verify=step9a --ignore-not-found >/dev/null 2>&1
+  local wf
+  wf=$($KUBECTL -n argo create -o jsonpath='{.metadata.name}' -f - <<'EOF' 2>/dev/null
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: verify-step9a-
+  namespace: argo
+  labels:
+    verify: step9a
+spec:
+  workflowTemplateRef:
+    name: batch-demo
+EOF
+)
+  if [ -n "${wf:-}" ]; then pass "submitted a workflow from batch-demo ($wf)"; else fail "submitted a workflow from batch-demo"; fi
+
+  # Wait for it to finish. Two steps of 5s and 10s plus pod scheduling and the
+  # argoexec image pull on a cold node, so allow a few minutes.
+  local phase="unknown"
+  if [ -n "${wf:-}" ]; then
+    for attempt in $(seq 1 40); do
+      phase=$($KUBECTL -n argo get workflow "$wf" -o jsonpath='{.status.phase}' 2>/dev/null)
+      case "$phase" in Succeeded|Failed|Error) break ;; esac
+      sleep 6
+    done
+  fi
+  assert_eq "the workflow reaches Succeeded" "Succeeded" "$phase"
+
+  # The claim this whole line of work rests on: Argo hands the W3C trace context
+  # to the workload as an environment variable. It uses its own carrier that
+  # uppercases the header name, so `traceparent` arrives as TRACEPARENT. Nothing
+  # standard reads it (the OTel propagators spec defines no env-var carrier), so
+  # this is the hand-off, not the join.
+  local tp=""
+  if [ -n "${wf:-}" ]; then
+    tp=$($KUBECTL -n argo get pods -l "workflows.argoproj.io/workflow=$wf" \
+      -o jsonpath='{.items[*].spec.containers[*].env[?(@.name=="TRACEPARENT")].value}' 2>/dev/null)
+  fi
+  tp=${tp%% *}
+  assert_contains "workflow pod carries an injected TRACEPARENT" "00-" "${tp:-}"
+  # Shape check: 00-<32 hex>-<16 hex>-<2 hex>. A truncated or placeholder value
+  # would still contain "00-", so match the whole thing.
+  if printf '%s' "${tp:-}" | grep -Eq '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'; then
+    pass "TRACEPARENT is a well-formed W3C trace context"
+  else
+    fail "TRACEPARENT is a well-formed W3C trace context (got '${tp:-}')"
+  fi
+
+  # Controller metrics over OTLP into Mimir. The name is prefixed by the
+  # controller's own namespace-ish naming, so match the family with a regex and
+  # retry: the OTLP export interval means the first sample can lag.
+  local ctrl_resp="empty"
+  for attempt in $(seq 1 12); do
+    ctrl_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+      "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
+      --data-urlencode 'query={job=~"argo/.*"}' 2>/dev/null)
+    case "$ctrl_resp" in *'"metric"'*) break ;; *) ctrl_resp="empty" ;; esac
+    sleep 10
+  done
+  assert_contains "Mimir has Argo controller metrics (job=argo/...)" '"metric"' "$ctrl_resp"
+
+  # Traces. The controller emits a `workflow` span with `node` children.
+  local tr_resp=""
+  for attempt in $(seq 1 10); do
+    tr_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+      "${GRAFANA_URL}/api/datasources/proxy/uid/tempo/api/search" \
+      --data-urlencode 'q={ resource.service.name="argo-workflow-controller" }' \
+      --data-urlencode 'limit=5' 2>/dev/null)
+    case "$tr_resp" in *'"traceID"'*) break ;; esac
+    sleep 6
+  done
+  assert_contains "Tempo returns an Argo controller trace" '"traceID"' "${tr_resp:-}"
+
+  # The regression guard from the RED filter, now against real Argo spans rather
+  # than the promtool fixture. span_metrics turns EVERY span into RED metrics,
+  # and a failed workflow node carries STATUS_CODE_ERROR, so without the
+  # job=~"demo/.*" filter the controller would look like a broken app.
+  local red_resp
+  red_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+    "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
+    --data-urlencode 'query=job:span_requests:rate5m{job=~"argo/.*"}' 2>/dev/null)
+  assert_not_contains "Argo spans stay out of the RED aggregate" '"metric"' "$red_resp"
+
+  # Recorded, not asserted: did telemetry from INSIDE the short-lived pod get
+  # out before that pod died?
+  #
+  # argoexec is the only emitter here that lives and dies with the workflow pod
+  # (the busybox step itself is not instrumented, so it emits nothing at all).
+  # Batch work makes this a real question: SDK exporters flush on a timer, and a
+  # step that runs for seconds can exit before the first export fires. A miss is
+  # a finding for the next step, not a failure of this one, so it is reported
+  # rather than asserted.
+  local exec_resp=""
+  for _ in $(seq 1 6); do
+    exec_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+      "${GRAFANA_URL}/api/datasources/proxy/uid/tempo/api/search" \
+      --data-urlencode 'q={ resource.service.name="argo-workflow-executor" }' \
+      --data-urlencode 'limit=5' 2>/dev/null)
+    case "$exec_resp" in *'"traceID"'*) break ;; esac
+    sleep 6
+  done
+  case "$exec_resp" in
+    *'"traceID"'*) echo "  [NOTE] argoexec spans DID reach Tempo: a short-lived pod flushed before exit" ;;
+    *)            echo "  [NOTE] argoexec spans did NOT reach Tempo: short-lived pod telemetry is being lost, investigate export/flush timing next" ;;
+  esac
+}
+
 case "${1:-all}" in
   step0)  verify_step0 ;;
   step1)  verify_step1 ;;
@@ -822,14 +965,15 @@ case "${1:-all}" in
   step6b) verify_step6b ;;
   step7)  verify_step7 ;;
   step8)  verify_step8 ;;
+  step9a) verify_step9a ;;
   injection) verify_injection ;;
   all)    verify_step0; echo; verify_step1; echo; verify_step2a; echo; verify_step2b; echo; \
           verify_step2c; echo; verify_step2d; echo; verify_step2e; echo; verify_step3; echo; \
           verify_step4a; echo; verify_step4b; echo; \
           verify_step5a; echo; verify_step5b; echo; verify_step5c; echo; verify_step5d; echo; \
           verify_step6a; echo; verify_step6b; echo; verify_step7; echo; verify_step8; echo; \
-          verify_injection ;;
-  *) echo "usage: $0 [step0|step1|step2a|step2b|step2c|step2d|step2e|step3|step4a|step4b|step5a|step5b|step5c|step5d|step6a|step6b|step7|step8|injection|all]" >&2; exit 2 ;;
+          verify_step9a; echo; verify_injection ;;
+  *) echo "usage: $0 [step0|step1|step2a|step2b|step2c|step2d|step2e|step3|step4a|step4b|step5a|step5b|step5c|step5d|step6a|step6b|step7|step8|step9a|injection|all]" >&2; exit 2 ;;
 esac
 
 echo

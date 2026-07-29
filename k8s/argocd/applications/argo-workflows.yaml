@@ -1,0 +1,57 @@
+## Argo Application: Argo Workflows (Step 9a), the batch execution engine whose
+## telemetry this step brings into the platform.
+##
+## Same multi-source chart+$values shape as every other component here:
+##   source 0 - the argo-workflows Helm chart
+##   source 1 - this Git repo as `$values`, for values.yaml
+##
+## Two different Argo projects are now in play. Argo CD (namespace `argocd`) is
+## the GitOps engine that applies this file. Argo Workflows (namespace `argo`)
+## is the workflow engine it installs. They share a name and nothing else.
+##
+## Why it is here: the lab's scenarios all observe long-lived, request-shaped
+## services. A batch run is one logical execution spread over several
+## short-lived pods. That shape is missing, and neither Argo's own docs nor the
+## OpenTelemetry blueprint for Kubernetes platforms covers it. See docs/adr/022.
+##
+## The chart version is pinned rather than floating: Argo's OpenTelemetry
+## tracing is Beta and upstream says it is "likely to change in incompatible
+## ways in future minor releases". Chart 1.0.23 is appVersion v4.0.8.
+##
+## sync-wave 3: the Collector (wave 2) should exist before the controller starts
+## exporting, so the first spans have somewhere to land. This is a preference,
+## not a hard dependency: OTLP export retries, so a late Collector only costs
+## some early telemetry. Wave 3 also groups it with the other platform add-ons
+## (rules, injection, dashboards) rather than the apps at wave 4.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflows
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argo-workflows
+      targetRevision: 1.0.23
+      helm:
+        releaseName: argo-workflows
+        valueFiles:
+          - $values/k8s/manifests/argo-workflows/values.yaml
+    - repoURL: https://github.com/ChenYuTingJerry/otel-platform-lab
+      targetRevision: main
+      ref: values
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

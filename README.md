@@ -101,6 +101,7 @@ Each step is verified end-to-end before the next one starts.
 7. [x] Step 6b - Opt-in node-local log-filtering agent (DaemonSet, Topology B)
 8. [x] Step 7 - Autoscale the app on request rate (KEDA Prometheus scaler)
 9. [x] Step 8 - Safe scale-to-zero for a second backend (KEDA HTTP Add-on)
+10. [ ] Step 9a - Argo Workflows: batch telemetry into the same gateway
 
 ## Design constraints (deliberate)
 
