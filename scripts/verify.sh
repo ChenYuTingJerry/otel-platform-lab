@@ -867,83 +867,88 @@ EOF
   fi
   assert_eq "the workflow reaches Succeeded" "Succeeded" "$phase"
 
-  # The claim this whole line of work rests on: Argo hands the W3C trace context
-  # to the workload as an environment variable. It uses its own carrier that
-  # uppercases the header name, so `traceparent` arrives as TRACEPARENT. Nothing
-  # standard reads it (the OTel propagators spec defines no env-var carrier), so
-  # this is the hand-off, not the join.
+  # Controller metrics over OTLP into Mimir.
+  #
+  # job is "workflows-controller", with NO namespace prefix. Two things about
+  # that, both found live and both easy to get wrong:
+  #
+  #   - Argo hardcodes its service.name. Setting OTEL_SERVICE_NAME on the
+  #     controller is accepted and then ignored, so do not assume the name you
+  #     configured is the name you query.
+  #   - There is no "<namespace>/" prefix, unlike demo/sample-api. That prefix
+  #     comes from service.namespace, which the OTel Operator sets when it
+  #     injects an SDK. Argo brings its own SDK, so nothing sets it.
+  #
+  # Retry: the OTLP export interval means the first sample can lag.
+  local ctrl_resp="empty"
+  for attempt in $(seq 1 12); do
+    ctrl_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+      "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
+      --data-urlencode 'query=is_leader{job="workflows-controller"}' 2>/dev/null)
+    case "$ctrl_resp" in *'"metric"'*) break ;; *) ctrl_resp="empty" ;; esac
+    sleep 10
+  done
+  assert_contains "Mimir has Argo controller metrics (job=workflows-controller)" \
+    '"metric"' "$ctrl_resp"
+
+  # A workflow-specific metric, not just a liveness gauge. This one moves when
+  # workflows actually run, so it proves the controller is reporting on the work
+  # rather than merely being up.
+  local wf_resp="empty"
+  for attempt in $(seq 1 6); do
+    wf_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+      "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
+      --data-urlencode 'query=count_total{job="workflows-controller"}' 2>/dev/null)
+    case "$wf_resp" in *'"metric"'*) break ;; *) wf_resp="empty" ;; esac
+    sleep 10
+  done
+  assert_contains "Mimir has the controller's workflow phase counter" '"metric"' "$wf_resp"
+
+  # The RED aggregate contains ONLY demo services.
+  #
+  # span_metrics turns every span the Collector receives into RED metrics, so
+  # any new span source becomes its own `job` group and lands in the alerting
+  # path. The recording rules are scoped to job=~"demo/.*" to stop that. Assert
+  # the outcome rather than the absence of one particular job, so this keeps
+  # working as more non-app emitters are added.
+  #
+  # On v4.0.8 Argo emits no spans at all (see below), so this cannot yet be
+  # proven against Argo specifically. The promtool suite covers that case
+  # directly; this check guards the live aggregate.
+  local red_jobs
+  red_jobs=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+    "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
+    --data-urlencode 'query=count by (job) (job:span_requests:rate5m)' 2>/dev/null \
+    | tr ',' '\n' | grep -o '"job":"[^"]*"' | sed 's/.*://' | tr -d '"' | sort -u)
+  local red_foreign
+  red_foreign=$(printf '%s\n' "$red_jobs" | grep -v '^demo/' | grep -v '^$' | tr '\n' ' ')
+  assert_eq "the RED aggregate holds only demo/ jobs" "" "${red_foreign% }"
+
+  # Tracing does not exist in this version, and that is asserted, not assumed.
+  #
+  # Chart 1.0.23 pins appVersion v4.0.8, where util/telemetry/tracing.go and
+  # carrier.go are absent; they first appear in v4.1.0-rc1. So there are no
+  # controller spans, workflow pods carry no TRACEPARENT, and argoexec emits
+  # nothing. Asserting the absence keeps this honest and turns the check into
+  # the upgrade signal: when v4.1.x lands, these three flip and fail loudly,
+  # which is exactly when the trace-joining work should start.
   local tp=""
   if [ -n "${wf:-}" ]; then
     tp=$($KUBECTL -n argo get pods -l "workflows.argoproj.io/workflow=$wf" \
       -o jsonpath='{.items[*].spec.containers[*].env[?(@.name=="TRACEPARENT")].value}' 2>/dev/null)
   fi
-  tp=${tp%% *}
-  assert_contains "workflow pod carries an injected TRACEPARENT" "00-" "${tp:-}"
-  # Shape check: 00-<32 hex>-<16 hex>-<2 hex>. A truncated or placeholder value
-  # would still contain "00-", so match the whole thing.
-  if printf '%s' "${tp:-}" | grep -Eq '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'; then
-    pass "TRACEPARENT is a well-formed W3C trace context"
-  else
-    fail "TRACEPARENT is a well-formed W3C trace context (got '${tp:-}')"
-  fi
+  assert_eq "no TRACEPARENT on the workflow pod (v4.0.8 has no tracing)" "" "${tp:-}"
 
-  # Controller metrics over OTLP into Mimir. The name is prefixed by the
-  # controller's own namespace-ish naming, so match the family with a regex and
-  # retry: the OTLP export interval means the first sample can lag.
-  local ctrl_resp="empty"
-  for attempt in $(seq 1 12); do
-    ctrl_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
-      "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
-      --data-urlencode 'query={job=~"argo/.*"}' 2>/dev/null)
-    case "$ctrl_resp" in *'"metric"'*) break ;; *) ctrl_resp="empty" ;; esac
-    sleep 10
-  done
-  assert_contains "Mimir has Argo controller metrics (job=argo/...)" '"metric"' "$ctrl_resp"
+  local tr_resp
+  tr_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+    "${GRAFANA_URL}/api/datasources/proxy/uid/tempo/api/search" \
+    --data-urlencode 'q={ resource.service.name=~"workflows-controller|argo.*" }' \
+    --data-urlencode 'limit=5' 2>/dev/null)
+  assert_not_contains "no Argo spans in Tempo yet (v4.0.8 has no tracing)" \
+    '"traceID"' "${tr_resp:-}"
 
-  # Traces. The controller emits a `workflow` span with `node` children.
-  local tr_resp=""
-  for attempt in $(seq 1 10); do
-    tr_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
-      "${GRAFANA_URL}/api/datasources/proxy/uid/tempo/api/search" \
-      --data-urlencode 'q={ resource.service.name="argo-workflow-controller" }' \
-      --data-urlencode 'limit=5' 2>/dev/null)
-    case "$tr_resp" in *'"traceID"'*) break ;; esac
-    sleep 6
-  done
-  assert_contains "Tempo returns an Argo controller trace" '"traceID"' "${tr_resp:-}"
-
-  # The regression guard from the RED filter, now against real Argo spans rather
-  # than the promtool fixture. span_metrics turns EVERY span into RED metrics,
-  # and a failed workflow node carries STATUS_CODE_ERROR, so without the
-  # job=~"demo/.*" filter the controller would look like a broken app.
-  local red_resp
-  red_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
-    "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
-    --data-urlencode 'query=job:span_requests:rate5m{job=~"argo/.*"}' 2>/dev/null)
-  assert_not_contains "Argo spans stay out of the RED aggregate" '"metric"' "$red_resp"
-
-  # Recorded, not asserted: did telemetry from INSIDE the short-lived pod get
-  # out before that pod died?
-  #
-  # argoexec is the only emitter here that lives and dies with the workflow pod
-  # (the busybox step itself is not instrumented, so it emits nothing at all).
-  # Batch work makes this a real question: SDK exporters flush on a timer, and a
-  # step that runs for seconds can exit before the first export fires. A miss is
-  # a finding for the next step, not a failure of this one, so it is reported
-  # rather than asserted.
-  local exec_resp=""
-  for _ in $(seq 1 6); do
-    exec_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
-      "${GRAFANA_URL}/api/datasources/proxy/uid/tempo/api/search" \
-      --data-urlencode 'q={ resource.service.name="argo-workflow-executor" }' \
-      --data-urlencode 'limit=5' 2>/dev/null)
-    case "$exec_resp" in *'"traceID"'*) break ;; esac
-    sleep 6
-  done
-  case "$exec_resp" in
-    *'"traceID"'*) echo "  [NOTE] argoexec spans DID reach Tempo: a short-lived pod flushed before exit" ;;
-    *)            echo "  [NOTE] argoexec spans did NOT reach Tempo: short-lived pod telemetry is being lost, investigate export/flush timing next" ;;
-  esac
+  echo "  [NOTE] tracing arrives in v4.1.0. On upgrade, the two absence checks above"
+  echo "         will fail on purpose: that is the signal to build the trace-joining step."
 }
 
 case "${1:-all}" in
