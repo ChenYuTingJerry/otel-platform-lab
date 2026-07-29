@@ -7,8 +7,9 @@ day one.
 
 Current stage: Step 8 done. All three signals flow through the Collector to their
 backends (traces to Tempo, logs to Loki, metrics to Mimir), a FastAPI sample app
-is auto-instrumented by the operator, RED and platform-health alerts run in the
-Mimir ruler, and KEDA scales the app on its request rate. As of Step 8 a second
+is auto-instrumented by the operator, RED (rate, errors, duration) and
+platform-health alerts run in the Mimir ruler, and KEDA scales the app on its
+request rate. As of Step 8 a second
 backend rests at zero off-peak and wakes on the first request through the KEDA
 HTTP Add-on. The platform both observes the app and acts on what it observes.
 
@@ -101,6 +102,7 @@ Each step is verified end-to-end before the next one starts.
 7. [x] Step 6b - Opt-in node-local log-filtering agent (DaemonSet, Topology B)
 8. [x] Step 7 - Autoscale the app on request rate (KEDA Prometheus scaler)
 9. [x] Step 8 - Safe scale-to-zero for a second backend (KEDA HTTP Add-on)
+10. [ ] Step 9a - Argo Workflows: batch telemetry into the same gateway
 
 ## Design constraints (deliberate)
 

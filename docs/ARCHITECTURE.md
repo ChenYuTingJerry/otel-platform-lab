@@ -10,8 +10,9 @@ consolidated view of every architecture decision (the ADRs in `docs/adr/`).
 ## Telemetry data flow (runtime)
 
 One span stream from the app fans out to all three signals: the trace goes to
-Tempo, the same spans become RED metrics through the `span_metrics` connector, and
-logs ride the same OTLP path to Loki. The `k8s_cluster` receiver adds workload
+Tempo, the same spans become RED metrics (rate, errors, duration: the three
+numbers that describe a request-serving service) through the `span_metrics`
+connector, and logs ride the same OTLP path to Loki. The `k8s_cluster` receiver adds workload
 health as metrics without any app change.
 
 ```mermaid

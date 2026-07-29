@@ -1,0 +1,197 @@
+## Argo Workflows Helm values, read by Argo CD through the argo-workflows
+## Application (Step 9a).
+##
+## Why this component: every scenario in the lab so far observes a long-lived,
+## request-shaped service. Batch work has a different shape. One logical run
+## spans several short-lived pods, each of which disappears when it finishes.
+## Argo Workflows is the carrier for that missing scenario. Under a Kubernetes
+## executor, Airflow lands in the same class, so this covers both.
+##
+## Not to be confused with Argo CD, which is a different project in namespace
+## `argocd` and is what syncs this file. This chart is the workflow engine and
+## lives in namespace `argo`.
+##
+## Upstream ships an "opinionated guide" for observability that this file does
+## NOT follow. That guide stores metrics through Prometheus remote write and
+## runs its own Collector. Both are rejected here: remote write by docs/adr/014,
+## a second Collector by docs/adr/002 and docs/adr/009. Only its env-var contract
+## is reused. See docs/adr/022.
+
+## CRDs are left at the chart default (crds.install and crds.full both true),
+## which is NOT how KEDA does it here, so the difference is worth explaining.
+##
+## KEDA templates its CRDs normally, so a plain Argo CD sync applies them. This
+## chart cannot: Argo's full CRDs are far too large to ship inline (workflowtasksets
+## alone is ~640KB even minified). So it installs them with a pre-install /
+## pre-upgrade hook Job that runs `kubectl apply --server-side` against the CRD
+## files on raw.githubusercontent.com. Argo CD understands Helm hooks and runs
+## that Job as a PreSync hook, the same mechanism the Mimir rules loader uses
+## (docs/adr/017).
+##
+## The alternative, crds.full: false, would make the 8 CRDs ordinary manifests
+## that Argo CD owns and can diff. It was rejected: minification collapses
+## workflows.argoproj.io and workflowtemplates.argoproj.io to about 2KB each,
+## behind x-kubernetes-preserve-unknown-fields. Every WorkflowTemplate in this
+## repo would then be accepted with a mistyped field and fail at runtime instead
+## of being rejected on apply. That is a bad trade for a file we keep editing.
+##
+## Accepting that Argo CD does not track these CRDs is the right call anyway.
+## Argo Workflows is not a part of Argo CD, it is a peer. Argo CD's job is to
+## install it and hold it at the desired state, not to reconcile another
+## project's internal API definitions. The cost is real but narrow: drift on a
+## CRD is invisible to Argo CD and selfHeal will not repair it. Nothing here
+## edits CRDs by hand, and a chart upgrade re-runs the Job.
+##
+## crds.upgradeJob.crdBaseURL can repoint the download if depending on GitHub at
+## sync time ever becomes a problem.
+
+## Roles instead of ClusterRoles: the controller only ever watches its own
+## namespace in this lab, so it does not need cluster-wide permission. This is
+## the same "ask for the least that works" reasoning as the Collector's
+## clusterRole in k8s/manifests/collector/values.yaml, applied in the other
+## direction.
+##
+## This does not remove every ClusterRole: the chart still renders the
+## aggregated argo-workflows-view / -edit / -admin roles for human users, and a
+## ClusterRole for the CRD install Job. Neither is bound to the controller.
+singleNamespace: true
+
+controller:
+  ## Workflows run in the same namespace as the controller. Chart default is
+  ## `default`, which is not where anything else in this lab lives.
+  ##
+  ## The namespace choice is NOT cosmetic, it is coupled to alerting. Mimir sets
+  ## the `job` label to "<service.namespace>/<service.name>", and the OTel
+  ## Operator derives service.namespace from the pod's Kubernetes namespace. The
+  ## RED recording rules select job=~"demo/.*" (see
+  ## k8s/manifests/mimir/rules/configmap.yaml). Running workflows in `demo`
+  ## would therefore pull batch spans back into the RED aggregate, and a failed
+  ## workflow step would fire AppHighErrorRatio as if an app were broken. Naming
+  ## the namespace `argo` keeps them out for free.
+  workflowNamespaces:
+    - argo
+
+  ## The whole OTLP wiring. Argo enables OpenTelemetry purely from standard
+  ## environment variables: there is no chart key and no ConfigMap key for it.
+  ## (controller.metricsConfig and controller.telemetryConfig below are about
+  ## the *Prometheus* scrape endpoint, a separate path.) This is the same shape
+  ## as the KEDA interceptor in Step 8, which also took its endpoint through
+  ## chart-provided extra env.
+  extraEnv:
+    ## Port 4317, not 4318. Argo's OTLP exporter defaults to gRPC, and 4317 is
+    ## the Collector's gRPC receiver. Note this is the opposite of Step 8: the
+    ## KEDA interceptor speaks OTLP over HTTP only and had to use 4318, where
+    ## 4317 failed with "malformed HTTP response" (docs/adr/021). Same lab, same
+    ## Collector, opposite port, because the client protocol differs.
+    ##
+    ## The http:// scheme means "no TLS", which is what OTLP expects in-cluster.
+    ## It does not mean the HTTP protocol here.
+    ##
+    ## gRPC pins a connection to one endpoint, which the OpenTelemetry blueprint
+    ## flags as a load-balancing problem across several Gateway pods. The lab
+    ## runs a single gateway replica, so it does not bite. It would the moment
+    ## the gateway is scaled out.
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.observability.svc.cluster.local:4317
+    ## Pin the service identity rather than letting it be derived, the same
+    ## reason sample-api sets OTEL_SERVICE_NAME explicitly. This is the name the
+    ## spans and metrics carry in Tempo and Mimir.
+    - name: OTEL_SERVICE_NAME
+      value: argo-workflow-controller
+
+  ## Temporality is deliberately left at the chart/Argo default, Cumulative.
+  ## Mimir rejects delta unless explicitly enabled, so setting
+  ## metricsConfig.temporality: Delta here would make the metrics vanish on
+  ## ingest. The same constraint is documented on the span_metrics connector in
+  ## k8s/manifests/collector/values.yaml.
+
+  ## Trimmed from the chart's generous defaults so this sits alongside Mimir
+  ## distributed on a single k3d node, the same trimming as the KEDA values.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+## The executor is argoexec, which runs as the init and wait containers inside
+## every workflow pod. Giving it the same endpoint means the per-pod spans
+## (runInitContainer / runMainContainer / runWaitContainer) reach the gateway
+## too, not just the controller's own.
+executor:
+  env:
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.observability.svc.cluster.local:4317
+    ## Give the executor its own identity, separate from the controller's. Both
+    ## land in the same trace (they share the trace id), but they answer
+    ## different questions: the controller says what it decided to do, the
+    ## executor says what happened inside the pod.
+    ##
+    ## Without this the spans arrive as unknown_service, which is also the name
+    ## every other unlabelled emitter gets, so they would be impossible to tell
+    ## apart in Tempo.
+    ##
+    ## This is also the only short-lived emitter in the lab: argoexec starts and
+    ## dies with the pod. Whether its spans get flushed before the process exits
+    ## is the first real test of the export-timing question that batch workloads
+    ## raise.
+    - name: OTEL_SERVICE_NAME
+      value: argo-workflow-executor
+  ## The chart defaults this to Always (inherited from images.pullPolicy), which
+  ## re-pulls argoexec from quay.io for every step of every run. On a laptop k3d
+  ## node that adds a registry round trip to each step's cold start, and breaks
+  ## the lab entirely when offline. IfNotPresent pulls once and reuses, matching
+  ## how sample-api is run here.
+  ##
+  ## The key is executor.image.pullPolicy. A plain executor.imagePullPolicy is
+  ## silently ignored: Helm accepts unknown values without complaint, so the
+  ## only way to know it took effect is to render and look.
+  image:
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 128Mi
+
+## Workflow pods run under their own ServiceAccount, and the chart does NOT
+## create it by default (serviceAccount.create is false while rbac.create is
+## true). That default leaves the RoleBinding pointing at a ServiceAccount that
+## does not exist, and workflows then fail to report step results. Create it.
+##
+## The RBAC the chart generates is what argoexec needs to patch
+## workflowtaskresults, which is how a step reports its outcome back to the
+## controller. Without it a workflow can look stuck rather than failed.
+workflow:
+  serviceAccount:
+    create: true
+    name: argo-workflow
+  rbac:
+    create: true
+
+## The Argo Workflows UI. Kept on because part of this step is comparing what
+## the UI shows against the trace in Tempo for the same run: if the
+## controller-side spans only restate the UI, that is worth knowing before
+## building more on them.
+##
+## No ingress and no NodePort. k3d fixes host port mappings at cluster-create
+## time (see the k3d cluster create flags in the Makefile), and both slots are
+## taken: 3000 for Grafana and 8081 for Argo CD. A third UI cannot get a host
+## port without recreating the cluster, so this one is reached on demand with
+## `kubectl -n argo port-forward svc/argo-workflows-server 2746:2746`.
+server:
+  enabled: true
+  serviceType: ClusterIP
+  ## Auth mode `server` makes the UI use the server's own ServiceAccount, so
+  ## port-forwarding is enough to look at it. The default (`client`) would ask
+  ## for a token on every visit, which is friction with no security value on a
+  ## laptop cluster that is not exposed.
+  authModes:
+    - server
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 128Mi

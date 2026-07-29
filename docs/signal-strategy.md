@@ -15,6 +15,22 @@ Cross-signal navigation:
 - Span metrics (derived from traces via the Collector) feed Mimir so we can
   chart RED metrics without app-side changes.
 
+**RED** is the shorthand used throughout this repo: **rate, errors, duration**.
+Three numbers that describe a service that answers requests. How many requests
+per second, what share of them failed, and how long they took. It is the metrics
+counterpart to the split above: aggregate, low cardinality, one set of numbers
+per service rather than per request.
+
+The name comes from Tom Wilkie's RED method, which frames it as the
+request-serving mirror of USE (utilisation, saturation, errors) for resources.
+
+Worth knowing where it stops. RED describes a service that is asked for
+something and answers. It does not describe batch work, where the useful
+questions are how long a run waited before starting, how long it took, and
+whether it finished. That is why the RED alerting rules are scoped to the app
+namespace, and why batch workloads get their own measurements rather than being
+folded into these.
+
 ## Logs (Step 3, done)
 
 The app does not talk to Loki. It emits its logs as OTLP to the Collector, the

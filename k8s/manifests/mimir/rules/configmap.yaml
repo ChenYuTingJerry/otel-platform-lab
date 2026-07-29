@@ -13,6 +13,24 @@
 # connector always sets and which is HTTP-agnostic. For HTTP-5xx-only semantics,
 # swap the errors expression for:
 #   sum by (job) (rate(traces_span_metrics_calls_total{http_status_code=~"5.."}[5m]))
+#
+# Every recording rule below is scoped to job=~"demo/.*". Reason: span_metrics
+# turns *every* span the Collector receives into these metrics, not just the
+# apps'. From Step 9 the Argo Workflows controller also sends spans, and a failed
+# workflow node carries status_code="STATUS_CODE_ERROR". Without this filter its
+# spans become their own `job` group, and AppHighErrorRatio fires on the
+# controller as if an app were broken. Batch failure rate and service error rate
+# are different measurements; they must not share an alert.
+#
+# The filter is a namespace prefix, not a list of service names, so adding an app
+# to the demo namespace needs no rule change. Mimir sets job to
+# "<namespace>/<service.name>" when the app has a service.namespace (see the
+# AppNoRequests comment below), so demo/ selects exactly the sample workloads.
+#
+# span_kind="SPAN_KIND_SERVER" was the other candidate and is arguably the more
+# correct definition of a "request". It was not used: today's rules count every
+# span kind, so adding it would silently change the numbers Step 5 was verified
+# against. That is a separate decision from fixing this regression.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -24,11 +42,16 @@ data:
       - name: app_red_recording
         interval: 30s
         rules:
+          # Both sides of the ratio carry the filter. The one that actually stops
+          # a foreign job from alerting is the *denominator*: the division below
+          # matches on labels, so a job missing from job:span_requests:rate5m is
+          # dropped even if it appears in the errors rule. Filtering only the
+          # numerator looks like it works and does nothing.
           - record: job:span_requests:rate5m
-            expr: sum by (job) (rate(traces_span_metrics_calls_total[5m]))
+            expr: sum by (job) (rate(traces_span_metrics_calls_total{job=~"demo/.*"}[5m]))
 
           - record: job:span_request_errors:rate5m
-            expr: sum by (job) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[5m]))
+            expr: sum by (job) (rate(traces_span_metrics_calls_total{job=~"demo/.*", status_code="STATUS_CODE_ERROR"}[5m]))
 
           # clamp_min guards the divide when a job has no traffic yet (rate 0).
           - record: job:span_request_error_ratio:rate5m
@@ -39,7 +62,7 @@ data:
           - record: job:span_latency_ms:p95_5m
             expr: |
               histogram_quantile(0.95,
-                sum by (job, le) (rate(traces_span_metrics_duration_milliseconds_bucket[5m])))
+                sum by (job, le) (rate(traces_span_metrics_duration_milliseconds_bucket{job=~"demo/.*"}[5m])))
 
       - name: app_red_alerts
         rules:
