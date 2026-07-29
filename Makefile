@@ -11,6 +11,7 @@
 ##   Step 6  Platform   - self-health + log agent       (make step6a, step6b)     [done]
 ##   Step 7  Autoscale  - KEDA scales the app on load      (make step7)           [done]
 ##   Step 8  Scale-zero - HTTP Add-on rests a backend at 0 (make step8)           [done]
+##   Step 9a Batch      - Argo Workflows telemetry           (make step9a)
 ## Each step is verified end to end before the next. See docs/VERIFICATION.md.
 
 CLUSTER      ?= otel-lab
@@ -40,6 +41,7 @@ help:
 	@echo "  make step6b            - Step 6b: opt-in node-local log-filtering agent (DaemonSet)"
 	@echo "  make step7             - Step 7: KEDA autoscaler (scale sample-api on request rate)"
 	@echo "  make step8             - Step 8: KEDA HTTP Add-on (offpeak backend scales to zero)"
+	@echo "  make step9a            - Step 9a: Argo Workflows, batch telemetry into the gateway"
 	@echo
 	@echo "Tests (assert state, exit non-zero on failure):"
 	@echo "  make verify            - run every implemented step's checks"
@@ -60,6 +62,7 @@ help:
 	@echo "  make verify-step6b     - assert the agent filters DEBUG logs, keeps INFO"
 	@echo "  make verify-step7      - assert KEDA scales sample-api up under load, back down after"
 	@echo "  make verify-step8      - assert offpeak-api rests at 0, wakes on request, rests again"
+	@echo "  make verify-step9a     - assert a workflow runs and its telemetry reaches Mimir + Tempo"
 	@echo "  make test-rules        - unit-test the RED + platform rules with promtool (local)"
 	@echo "  make verify-injection  - assert the webhook injects into a fresh pod"
 	@echo
@@ -427,6 +430,30 @@ step8: sample-image bootstrap
 	@echo
 	@$(MAKE) status
 
+## Step 9a: Argo Workflows, with its telemetry pointed at the existing gateway.
+## Brings a batch-shaped workload into the platform: one logical run spread over
+## several short-lived pods, which every earlier step's request-shaped model does
+## not cover. No sample-image dependency: the demo workflow runs busybox.
+##
+## The chart installs its CRDs through a pre-install hook Job that pulls them
+## from GitHub, so the first sync is slower than the others and needs egress.
+.PHONY: step9a
+step9a: bootstrap
+	@echo
+	@echo "Waiting for the root app-of-apps to create the argo-workflows Application..."
+	@for i in $$(seq 1 30); do \
+	  kubectl -n $(ARGOCD_NS) get application/argo-workflows >/dev/null 2>&1 && break; \
+	  sleep 5; \
+	done
+	@echo "Waiting for the argo-workflows Application to be Healthy (CRD install Job runs first)..."
+	@kubectl -n $(ARGOCD_NS) wait --for=jsonpath='{.status.health.status}'=Healthy \
+	  application/argo-workflows --timeout=420s
+	@echo "Waiting for the argo-workflow-samples Application to be Healthy..."
+	@kubectl -n $(ARGOCD_NS) wait --for=jsonpath='{.status.health.status}'=Healthy \
+	  application/argo-workflow-samples --timeout=180s
+	@echo
+	@$(MAKE) status
+
 ## Drive sustained traffic at sample-api so the autoscaler has something to react
 ## to. Runs LOAD_WORKERS busy curl loops for LOAD_SECONDS from one ephemeral pod,
 ## hitting the Service directly (the scaler reads span metrics, no proxy in the
@@ -470,7 +497,7 @@ test-rules:
 	  exit $$status
 
 ## Tests: assert the expected state of each step. Non-zero exit on failure.
-.PHONY: verify verify-step0 verify-step1 verify-step2a verify-step2b verify-step2c verify-step2d verify-step2e verify-step3 verify-step4a verify-step4b verify-step5a verify-step5b verify-step5c verify-step5d verify-step6a verify-step6b verify-step7 verify-step8 verify-injection
+.PHONY: verify verify-step0 verify-step1 verify-step2a verify-step2b verify-step2c verify-step2d verify-step2e verify-step3 verify-step4a verify-step4b verify-step5a verify-step5b verify-step5c verify-step5d verify-step6a verify-step6b verify-step7 verify-step8 verify-step9a verify-injection
 verify:
 	@./scripts/verify.sh all
 verify-step0:
@@ -509,6 +536,8 @@ verify-step7:
 	@./scripts/verify.sh step7
 verify-step8:
 	@./scripts/verify.sh step8
+verify-step9a:
+	@./scripts/verify.sh step9a
 verify-injection:
 	@./scripts/verify.sh injection
 

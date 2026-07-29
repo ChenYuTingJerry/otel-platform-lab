@@ -8,13 +8,16 @@ rule_files:
 
 evaluation_interval: 1m
 
+# The job label is "<namespace>/<service.name>" here, matching what Mimir really
+# writes (see the comment on AppNoRequests in ../configmap.yaml). The recording
+# rules select job=~"demo/.*", so the tests have to use the real shape.
 tests:
   # High error ratio: 54 ok/min + 6 err/min -> error ratio 6/60 = 10% > 5%.
   - interval: 1m
     input_series:
-      - series: 'traces_span_metrics_calls_total{job="sample-api", status_code="STATUS_CODE_OK"}'
+      - series: 'traces_span_metrics_calls_total{job="demo/sample-api", status_code="STATUS_CODE_OK"}'
         values: "0+54x20"
-      - series: 'traces_span_metrics_calls_total{job="sample-api", status_code="STATUS_CODE_ERROR"}'
+      - series: 'traces_span_metrics_calls_total{job="demo/sample-api", status_code="STATUS_CODE_ERROR"}'
         values: "0+6x20"
     alert_rule_test:
       - eval_time: 10m
@@ -22,36 +25,50 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              job: sample-api
+              job: demo/sample-api
             exp_annotations:
-              summary: "High error ratio for sample-api"
-              description: "sample-api error ratio is 10% over 5m (threshold 5%)."
+              summary: "High error ratio for demo/sample-api"
+              description: "demo/sample-api error ratio is 10% over 5m (threshold 5%)."
+
+  # Step 9 regression guard: the Argo Workflows controller sends spans too, and a
+  # failed workflow node carries STATUS_CODE_ERROR. Here every one of its spans
+  # fails, which without the job=~"demo/.*" filter would put the error ratio at
+  # 100% and fire AppHighErrorRatio on the controller. RED is for request-shaped
+  # services; batch failures get their own alerts. No alert may fire.
+  - interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{job="argo/argo-workflows", status_code="STATUS_CODE_ERROR"}'
+        values: "0+20x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AppHighErrorRatio
+        exp_alerts: []
 
   # High p95 latency: 100 observations per interval all land in the (500,1000]ms
   # bucket, so histogram_quantile(0.95, ...) interpolates to ~975ms > 500ms.
   - interval: 1m
     input_series:
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="5"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="5"}'
         values: "0+0x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="10"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="10"}'
         values: "0+0x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="25"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="25"}'
         values: "0+0x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="50"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="50"}'
         values: "0+0x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="100"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="100"}'
         values: "0+0x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="250"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="250"}'
         values: "0+0x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="500"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="500"}'
         values: "0+0x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="1000"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="1000"}'
         values: "0+100x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="2500"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="2500"}'
         values: "0+100x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="5000"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="5000"}'
         values: "0+100x20"
-      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="sample-api", le="+Inf"}'
+      - series: 'traces_span_metrics_duration_milliseconds_bucket{job="demo/sample-api", le="+Inf"}'
         values: "0+100x20"
     alert_rule_test:
       - eval_time: 10m
@@ -59,10 +76,10 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              job: sample-api
+              job: demo/sample-api
             exp_annotations:
-              summary: "High p95 latency for sample-api"
-              description: "sample-api p95 latency is 975ms over 5m (threshold 500ms)."
+              summary: "High p95 latency for demo/sample-api"
+              description: "demo/sample-api p95 latency is 975ms over 5m (threshold 500ms)."
 
   # No requests: only a different service has traffic, so the sample-api selector
   # is absent and AppNoRequests fires (absent() carries the service_name label).

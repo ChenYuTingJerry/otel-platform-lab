@@ -1,0 +1,40 @@
+## Argo Application: the sample WorkflowTemplate (Step 9a).
+##
+## Raw manifests, not a chart, so this uses the single-source `path` shape that
+## otel-injection uses rather than the multi-source chart+$values shape.
+##
+## Kept as its own Application rather than folded into `argo-workflows`, for the
+## same reason the Instrumentation CR is separate from the operator: one
+## Application installs the engine, another supplies what runs on it. Deleting
+## this file removes the sample workload and leaves the engine in place.
+##
+## sync-wave 4: after the argo-workflows chart (wave 3), which installs the
+## WorkflowTemplate CRD and creates the `argo` namespace and the workflow
+## ServiceAccount this template references. Same wave as the other workloads.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflow-samples
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "4"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo
+  source:
+    repoURL: https://github.com/ChenYuTingJerry/otel-platform-lab
+    targetRevision: main
+    path: k8s/manifests/argo-workflow-samples
+    directory:
+      recurse: true
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
