@@ -5,6 +5,13 @@
 ## the same pattern the datasources use (ADR-007). The panels read the recording
 ## rules the Mimir ruler writes (Step 5b), so the dashboard shows the same numbers
 ## the alerts evaluate. Datasource is the Mimir datasource, uid `mimir`.
+##
+## The request-rate panel is the one query here that reads the raw metric instead
+## of a recording rule, so it keeps $__rate_interval and rescales with the time
+## picker. That also means it needs its own job=~"demo/.*" filter: span_metrics
+## turns every span into these series, including the Argo Workflows controller's
+## from Step 9. The other two panels read recording rules, which already carry
+## the filter (see k8s/manifests/mimir/rules/configmap.yaml).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -38,7 +45,7 @@ data:
             {
               "refId": "A",
               "datasource": { "type": "prometheus", "uid": "mimir" },
-              "expr": "sum by (job) (rate(traces_span_metrics_calls_total[$__rate_interval]))",
+              "expr": "sum by (job) (rate(traces_span_metrics_calls_total{job=~\"demo/.*\"}[$__rate_interval]))",
               "legendFormat": "{{job}}"
             }
           ]
