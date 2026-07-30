@@ -5,13 +5,18 @@ single telemetry ingress feeding an LGTM stack (Loki, Grafana, Tempo, Mimir).
 Deployed on a local k3d cluster (Apple Silicon), managed by ArgoCD from
 day one.
 
-Current stage: Step 8 done. All three signals flow through the Collector to their
-backends (traces to Tempo, logs to Loki, metrics to Mimir), a FastAPI sample app
-is auto-instrumented by the operator, RED (rate, errors, duration) and
-platform-health alerts run in the Mimir ruler, and KEDA scales the app on its
-request rate. As of Step 8 a second
-backend rests at zero off-peak and wakes on the first request through the KEDA
-HTTP Add-on. The platform both observes the app and acts on what it observes.
+Current stage: Step 9a done. All three signals flow through the Collector to
+their backends (traces to Tempo, logs to Loki, metrics to Mimir), a FastAPI
+sample app is auto-instrumented by the operator, RED (rate, errors, duration)
+and platform-health alerts run in the Mimir ruler, and KEDA scales the app on
+its request rate. As of Step 8 a second backend rests at zero off-peak and wakes
+on the first request through the KEDA HTTP Add-on. The platform both observes
+the app and acts on what it observes.
+
+Step 9a adds the first workload that is not request-shaped: Argo Workflows, a
+batch run spread over short-lived pods, reporting into the same gateway. Its
+metrics land in Mimir. Traces do not, because the pinned version has no tracing
+yet, which is asserted rather than assumed.
 
 ## Prerequisites
 
@@ -102,7 +107,8 @@ Each step is verified end-to-end before the next one starts.
 7. [x] Step 6b - Opt-in node-local log-filtering agent (DaemonSet, Topology B)
 8. [x] Step 7 - Autoscale the app on request rate (KEDA Prometheus scaler)
 9. [x] Step 8 - Safe scale-to-zero for a second backend (KEDA HTTP Add-on)
-10. [ ] Step 9a - Argo Workflows: batch telemetry into the same gateway
+10. [x] Step 9a - Argo Workflows: batch metrics into the same gateway
+    (metrics only: v4.0.8 has no tracing, it arrives in v4.1.0)
 
 ## Design constraints (deliberate)
 
