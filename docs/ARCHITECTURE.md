@@ -152,6 +152,7 @@ one.
 | alert-sink | `observability` | Webhook that logs fired alerts | raw manifests (ADR 017) |
 | KEDA | `keda` | Autoscaler: scales the app on its request rate | `kedacore/keda` (ADR 020) |
 | KEDA HTTP Add-on | `keda` | Interceptor proxy for safe scale-to-zero; self-observed over OTLP | `kedacore/keda-add-ons-http` (ADR 021) |
+| Argo Workflows | `argo` | Batch engine. Its controller pushes metrics over OTLP; a peer project to ArgoCD, not part of it (ADR 022) | `argo/argo-workflows` |
 | sample-api | `demo` | The app under observation, scaled 1 -> N by KEDA (ADR 020) | local image, FastAPI |
 | offpeak-api | `demo` | Backend that rests at zero and wakes on request (ADR 021) | same local image, FastAPI |
 
@@ -239,6 +240,12 @@ decision and the reason in one line.
 | [020](adr/020-autoscaling-via-keda-prometheus-scaler.md) | Scale the app with KEDA's Prometheus scaler, not the HTTP Add-on | Reuses existing span metrics, no proxy in the data path; git owns the policy, the HPA owns the replica count |
 | [021](adr/021-scale-to-zero-via-keda-http-addon.md) | Safe scale-to-zero for a new offpeak backend via the KEDA HTTP Add-on | Interceptor holds the first request during cold start (the Prometheus scaler cannot); interceptor self-observed over OTLP |
 
+### Batch workloads
+
+| ADR | Decision | Why |
+|-----|----------|-----|
+| [022](adr/022-batch-telemetry-via-argo-workflows.md) | Observe batch work through Argo Workflows, metrics first | First workload that is not request-shaped; reuses the existing gateway (upstream's guide wants remote write and a second Collector). Tracing deferred: the pinned appVersion does not have it |
+
 ## Deliberate boundaries
 
 Some things are left out on purpose, and the reasons are on record so the gaps are
@@ -253,7 +260,12 @@ explicit:
   Prometheus-only.
 - **No node-local metrics yet.** Host CPU/memory/disk (`host_metrics`) and per-pod
   cAdvisor stats (`kubelet_stats`) need a DaemonSet agent tier. Deferred (ADR 009
-  revisit trigger, ADR 018).
+  revisit trigger, ADR 018). Since ADR 022 this has a concrete driver: per-task CPU
+  and memory for batch work has no other source.
+- **Batch failure cause is not recoverable yet.** A workflow step that is OOMKilled
+  reports only "child failed"; the reason lives in the pod's terminated state, which
+  Argo garbage-collects with the pod (ADR 022). Needs a path to pod termination
+  reasons, which does not exist.
 - **No dead-man's switch.** The platform-health alerts share fate with the
   platform. A watchdog to an external receiver is the standard fix, but it needs an
   endpoint outside this single-node cluster, which is out of scope. Documented in

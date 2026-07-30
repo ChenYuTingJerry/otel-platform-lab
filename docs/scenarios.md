@@ -14,7 +14,7 @@ options, what this lab picked, what that cost, and the detail that bit us. The
 lab is only where the answer was built and checked. The reasoning is meant to
 travel to other systems.
 
-Ten scenarios:
+Eleven scenarios:
 
 1. [Every app knows every backend](#1-every-app-knows-every-backend)
 2. [High-cardinality data lands in the wrong signal](#2-high-cardinality-data-lands-in-the-wrong-signal)
@@ -25,7 +25,8 @@ Ten scenarios:
 7. [Reaching for a DaemonSet you do not need](#7-reaching-for-a-daemonset-you-do-not-need)
 8. [Argo says Healthy and the system is broken](#8-argo-says-healthy-and-the-system-is-broken)
 9. [Scaling on a signal you already collect](#9-scaling-on-a-signal-you-already-collect)
-10. [Deciding what not to build](#10-deciding-what-not-to-build)
+10. [The workload that is gone before you ask about it](#10-the-workload-that-is-gone-before-you-ask-about-it)
+11. [Deciding what not to build](#11-deciding-what-not-to-build)
 
 ---
 
@@ -490,7 +491,7 @@ exist to report CPU.
 
 **Frame it as a boundary decision.** An autoscaler is the first thing in this lab
 that does not just observe telemetry, it **consumes** telemetry in order to act.
-That is the BOUNDARY line from Scenario 10. Pulling it across is a deliberate
+That is the BOUNDARY line from Scenario 11. Pulling it across is a deliberate
 choice: the platform owns the scaling policy, the runtime owns the replica count,
 and the two must not fight.
 
@@ -547,7 +548,100 @@ GitOps and the autoscaler start fighting over it.
 
 ---
 
-## 10. Deciding what not to build
+## 10. The workload that is gone before you ask about it
+
+**The problem.** A batch job fails. You want three things: which task it was,
+what killed it, and how much it had used before it died. The pod that could
+answer all three no longer exists.
+
+**Where it shows up.** Model training runs, ETL, any scheduled pipeline. The
+report you get is "the job failed", and the honest follow-up is "we can rerun it
+and watch". That is not an answer, it is a hope.
+
+**Why the rest of this playbook does not cover it.** Every other scenario here
+assumes a long-lived service that answers requests. That assumption is baked in
+deeper than it looks. RED describes rate, errors and duration for something being
+asked and answering. A batch task is asked nothing. Its useful numbers are how
+long it queued, how long it ran, whether it finished, and what it consumed. Reuse
+RED here and you get a chart that is technically populated and answers nothing.
+
+**The distinction that actually decides the design.** Not "batch versus service".
+The question is **how many process boundaries one logical execution gets**,
+because that is what makes per-task resource attribution possible at all:
+
+|  | someone is waiting | nobody is waiting |
+|---|---|---|
+| **each execution gets its own boundary** | a request that wakes a resting service | **Argo Workflows, Airflow on Kubernetes** |
+| **shared long-lived worker pool** | Temporal, Dapr Workflow | Airflow on Celery |
+
+The bottom right is the useful counter-example. Many tasks share one worker
+process, so per-task CPU is not hard to measure, it is **impossible in
+principle**, and the only way out is having each task report on itself. Note that
+Airflow appears in two different cells: the same product changes class purely by
+which executor it runs. That is proof the product name is the wrong axis.
+
+**What this lab does.** Argo Workflows, in its own namespace, reporting to the
+Collector that already exists
+([ADR 022](adr/022-batch-telemetry-via-argo-workflows.md)). Controller metrics go
+in over OTLP: workflow phase transitions, queue depth, operation duration, pods
+missing. No second Collector, no scrape path, no remote write, because upstream's
+own observability guide reaches for all three and this lab has already decided
+against each one.
+
+Picking Argo also covers Kubeflow Pipelines, which compiles down to Argo
+resources and runs on the same controller, so the execution layer being measured
+is the same one.
+
+**The namespace is load-bearing.** Workflows run in `argo`, not `demo`, and that
+is not tidiness. Mimir builds the `job` label from
+`service.namespace/service.name`, and the RED rules select `job=~"demo/.*"`. Put
+batch work in `demo` and its spans join the RED aggregate, where a failed
+workflow step, which carries an error status, fires the app error-ratio alert on
+the workflow controller. One namespace choice quietly reaches into an alerting
+rule two directories away.
+
+**Two gotchas worth carrying elsewhere.**
+
+The first cost a whole plan. The version pinned by the chart, appVersion v4.0.8,
+**has no tracing at all**: the source files that implement it do not exist at
+that tag and first appear one release later. But the published tracing docs
+describe it in full, because the docs site tracks the main branch rather than the
+release. A design was built on documentation and source that were both accurate
+and both unreleased. The rule that falls out is short: **when a chart pins an
+appVersion, read the source at that tag, not on main.**
+
+The second is smaller and more common. `OTEL_SERVICE_NAME` was set on the
+controller, accepted, and ignored, because Argo hardcodes its own service name.
+The metrics also carry no namespace prefix, unlike the app's `demo/sample-api`,
+because that prefix comes from `service.namespace`, which the OTel Operator sets
+when it injects an SDK; a component that ships its own SDK has nobody to set it.
+Two different reasons for the label not being what you configured, and neither
+produces an error.
+
+**The gap, stated plainly, and it is the interesting part.** While building this,
+a workflow step was OOMKilled. Here is everything the platform could say: the
+workflow reported "child failed" and the step showed `Error`. The word
+`OOMKilled` exists in exactly one place, the pod's terminated state, and Argo
+garbage-collects that along with the pod. The metrics do not have it. The Argo UI
+does not keep it. So the platform can currently tell you a batch step failed, and
+cannot tell you it was killed for memory or how close to the limit it had been.
+
+That is the same failure the whole scenario opened with, met by accident while
+building the thing meant to observe it. Closing it needs two paths that do not
+exist yet: pod termination reasons, and per-task resource use, which requires
+node-local collection and is [Scenario 7](#7-reaching-for-a-daemonset-you-do-not-need)'s
+deferred DaemonSet. What changed is that it now has a concrete driver instead of
+being a nice-to-have.
+
+**Takeaway.** Before observing a workload, ask how many process boundaries one
+logical unit of work gets, and whether its identity is visible at the container
+layer. Those two answers, not the product's name, decide what you can measure.
+And when the thing you observe outlives its own evidence, say what you cannot
+answer rather than showing a green dashboard that quietly means nothing.
+
+---
+
+## 11. Deciding what not to build
 
 **The problem.** The hardest scoping question is not what to add. It is where the
 platform stops. Without a rule, scope creeps by a series of individually reasonable
@@ -585,12 +679,25 @@ missing:
   cluster has no such place. See Scenario 6.
 - **Node-local host and cAdvisor metrics.** `host_metrics` and `kubelet_stats` need
   a DaemonSet agent tier on every node. That is ADR 009's revisit trigger, and a
-  bigger change than it looks. See Scenario 7.
+  bigger change than it looks. See Scenario 7. **This one now has a concrete
+  driver** rather than being a nice-to-have: per-task CPU and memory for batch work
+  cannot come from anywhere else (Scenario 10).
 - **ArgoCD drift alerting.** ArgoCD's own app-health metrics are Prometheus-only, so
   alerting on "an app drifted" would need a `prometheus` receiver as an ingest
   adapter, which cuts against the OTLP-only model in Scenario 4. "ArgoCD is down" is
   already covered by `k8s_cluster` at the workload level. Only the drift part is
   deferred.
+- **Model-quality metrics, and MLflow with them.** This is the most interesting
+  case for the rule, because MLflow is neither IN nor OUT. It produces real
+  telemetry, but its own, into its own store, read through its own UI. It records
+  what a model achieved (loss, accuracy); this platform records how the work
+  behaved (duration, failure, resource use). The two overlap without intersecting.
+  There is also a hard technical reason not to merge them: MLflow's metrics are
+  per-run per-step, and a run can have thousands of steps, which is cardinality
+  that breaks the rule in Scenario 2. Argo's own custom workflow metrics could
+  carry a final score cheaply, and even that is left out, because one number
+  smuggled in does not make the platform an experiment tracker and pretending
+  otherwise is worse than the gap.
 
 Autoscaling used to sit on this list, and it is the clearest example of the
 boundary being a lever rather than a wall. Step 7 pulled it across on purpose, so
@@ -611,7 +718,7 @@ Every scenario above compresses an ADR or two. When the compressed version is no
 enough:
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) for the runtime and GitOps diagrams, and a
-  one-line summary of all 21 decisions.
+  one-line summary of all 22 decisions.
 - [`signal-strategy.md`](signal-strategy.md) for how logs, metrics, and traces
   divide the work.
 - [`adr/`](adr/) for the full context, the alternatives that were rejected, and the

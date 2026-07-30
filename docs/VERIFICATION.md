@@ -49,6 +49,9 @@ Status at a glance:
 | Step 5 — App RED alerting (ruler + Alertmanager) + RED dashboard | Done (verified on k3d via Argo) |
 | Step 6a — Platform self-health (k8s_cluster metrics + alerts + dashboard) | Done (verified on k3d via Argo) |
 | Step 6b — Opt-in node-local log-filtering agent (DaemonSet) | Done (verified on k3d via Argo) |
+| Step 7 — Autoscale the app on request rate (KEDA Prometheus scaler) | Done (verified on k3d via Argo) |
+| Step 8 — Safe scale-to-zero for a second backend (KEDA HTTP Add-on) | Done (verified on k3d via Argo) |
+| Step 9a — Argo Workflows batch metrics into the gateway | Done (verified on k3d via Argo; metrics only, tracing not in the pinned version) |
 
 A full clean rebuild runs the done steps in order. The OTel Operator (Step 2a)
 has no build target of its own: the root app-of-apps picks it up during
@@ -1036,3 +1039,107 @@ Acceptance criteria:
 - [x] It returns to 0 after `scaledownPeriod`.
 - [x] `interceptor_request_count_total` lands in Mimir (the autoscaling layer is self-observed).
 - [x] `make verify-step8` green live on the Argo path (7/7 after push + `make step8`).
+
+## Step 9a — Argo Workflows batch metrics into the gateway (Done)
+
+The first workload here that is not request-shaped. Argo Workflows runs as its own
+Argo Application (`argo-workflows`, sync-wave 3) in namespace `argo`, with a
+`WorkflowTemplate` shipped by a second Application (`argo-workflow-samples`, wave
+4). The controller pushes its metrics to the existing Collector over OTLP gRPC on
+port 4317. Upstream's own observability guide is not followed: it stores metrics by
+Prometheus remote write and runs a second Collector, which ADR 014, ADR 002 and
+ADR 009 each rule out. See `docs/adr/022`.
+
+Scope is metrics. The chart pins appVersion v4.0.8, which has **no tracing**:
+`util/telemetry/tracing.go` and `carrier.go` do not exist at that tag and first
+appear in v4.1.0-rc1. The verification asserts that absence rather than assuming
+it, so the checks fail deliberately on the upgrade.
+
+### Build
+
+```sh
+make step9a
+make verify-step9a
+```
+
+`make step9a` applies the root app and waits for both Applications to go Healthy.
+The first sync is slower than the others: the chart installs its CRDs through a
+pre-install hook Job that fetches them from GitHub, so it needs egress.
+
+### Verify
+
+```sh
+make verify-step9a   # applications healthy, CRDs present, a workflow runs, metrics in Mimir
+```
+
+`verify-step9a` submits a real `Workflow` from the `batch-demo` template with
+`generateName` (so repeat runs do not collide), waits for `Succeeded`, and then
+asserts the controller's metrics are in Mimir. The same checks by hand:
+
+```sh
+kubectl -n argo create -f - <<'EOF'
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: check-
+  namespace: argo
+spec:
+  workflowTemplateRef:
+    name: batch-demo
+EOF
+kubectl -n argo get workflow -w    # -> Succeeded
+```
+
+Then in Grafana Explore (`mimir` datasource):
+
+```
+is_leader{job="workflows-controller"}
+count_total{job="workflows-controller"}
+```
+
+The `job` label is worth care. It is **`workflows-controller`**, bare. Argo
+hardcodes its own `service.name`, so `OTEL_SERVICE_NAME` is accepted and ignored,
+and there is **no `<namespace>/` prefix** as there is on `demo/sample-api`, because
+that prefix comes from `service.namespace`, which the OTel Operator sets when it
+injects an SDK. A component shipping its own SDK has nobody to set it. Querying
+`job=~"argo/.*"` returns nothing and looks exactly like broken telemetry.
+
+Two findings came out of the first live run.
+
+**The executor memory limit had to go from 128Mi to 256Mi.** argoexec runs twice
+per step, as the `init` container and the `wait` sidecar, so the limit applies to
+every step. At 128Mi it sat on the boundary: in one two-step run the first step's
+init container completed and the second was OOMKilled with exit 137, same pod spec,
+same image. The first verification run passed and the second failed, on node
+pressure alone. Rendering the chart cannot find this.
+
+**That OOMKill is also the honest limit of what Step 9a delivers.** The workflow
+reported only `child 'x' failed` and the step showed `Error`. The word `OOMKilled`
+lives solely in the pod's terminated state, which Argo garbage-collects with the
+pod, so neither the metrics nor the Argo UI keep it. To reproduce and see it while
+it lasts:
+
+```sh
+kubectl -n argo get pods -l workflows.argoproj.io/workflow=<name> -o json \
+  | jq -r '.items[].status.initContainerStatuses[]?
+           | "\(.name) \(.lastState.terminated.reason // .state.terminated.reason)"'
+```
+
+One transient that will recur on any cluster restarted after being stopped: Mimir's
+partition ring reports "too many unhealthy instances" on the query path for a few
+minutes. KEDA's scaler reads through `mimir-gateway`, gets HTTP 500, and marks the
+ScaledObject not Ready, which fails `verify_step7`. Grafana's proxy may answer the
+same query fine meanwhile, which makes it look like a scaler bug. It is not. Wait
+for the ring to finish recovering and re-run. Note also that `make cluster` checks
+only that the cluster *exists*, not that it runs, so it prints "already exists,
+skipping" while the API server is down; `k3d cluster start otel-lab` is the fix.
+
+Acceptance criteria:
+
+- [x] `argo-workflows` and `argo-workflow-samples` Applications Synced/Healthy.
+- [x] The Workflow CRDs are installed by the chart's hook Job.
+- [x] A Workflow submitted from `batch-demo` reaches `Succeeded`.
+- [x] Controller metrics reach Mimir over OTLP (`job="workflows-controller"`).
+- [x] The RED aggregate still holds only `demo/` jobs (batch work cannot fire app alerts).
+- [x] No `TRACEPARENT` on the workflow pod and no Argo spans in Tempo, asserted, because v4.0.8 has no tracing.
+- [x] `make verify-step9a` green (12/12) and full `make verify` green (99/99).
