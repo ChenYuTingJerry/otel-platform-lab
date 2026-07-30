@@ -57,3 +57,7 @@ by operational fit than by Grafana's needs.
   There is no clean cross-engine data migration, so any future UI-created state
   would be moved by re-provisioning (dashboards as JSON), not by copying the
   database file.
+- Revisit trigger: more than one Grafana replica. HA is the condition, not
+  database size, dashboard count, or how long the lab has been running. When it
+  happens, point Grafana at an external PostgreSQL (or the platform's existing
+  MySQL, per the decision above) and re-provision.

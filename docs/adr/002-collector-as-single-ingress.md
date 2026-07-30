@@ -30,3 +30,10 @@ and enrichment.
 - Auto-instrumentation is done via the OpenTelemetry Operator (zero-code
   injection) rather than embedding SDKs manually. Apps get a
   sidecar/init-container that configures OTLP export to the Collector.
+- Revisit trigger: when a Collector outage stops being an acceptable risk. The
+  answer then is more Collector, not a second ingress path: several gateway
+  replicas behind the Service, plus a persistent sending queue so in-flight
+  data survives a restart. Reopen the single-ingress rule itself only for
+  telemetry that cannot be pushed over OTLP at all. That is the exception
+  ADR 012 names for node-level file scraping, and the one ADR 018 names for
+  ArgoCD's Prometheus-only metrics.

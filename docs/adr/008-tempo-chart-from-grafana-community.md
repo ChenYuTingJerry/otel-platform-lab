@@ -40,3 +40,8 @@ Do not use the deprecated `grafana/tempo` chart.
 - Anyone following older Tempo tutorials will see `grafana/tempo`. This ADR is
   the record of why we diverged, so the deprecated reference does not creep
   back in.
+- Revisit trigger: the maintained line moves again. Two cases. If
+  `grafana-community/tempo` is itself flagged deprecated or goes quiet, or if
+  Grafana Labs un-freezes `grafana/tempo`, re-check which repo is actually
+  maintained before the next chart bump. The signal is cheap to read:
+  `deprecated: true` in `Chart.yaml`, and the appVersion each repo ships.

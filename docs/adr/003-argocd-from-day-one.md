@@ -33,3 +33,10 @@ Option B. Argo from day one.
 - Debugging surface is wider. A Grafana problem might live in the chart, in
   the Helm values, in the Argo Application CR, or in Argo's own sync engine.
   We accept this in exchange for the day-one GitOps flow.
+- No revisit trigger expected. This decision was about *when* to introduce
+  ArgoCD, and that moment has passed: every workload since Step 1 is an
+  Application CR, so there is no migration left to reconsider. Two nearby things
+  can still change, and neither is this decision. What installs ArgoCD belongs
+  to ADR 004, which carries its own trigger. What ArgoCD is allowed to manage is
+  set case by case, and ADR 022 keeps the Argo Workflows CRDs outside it on
+  purpose.
