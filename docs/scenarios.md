@@ -662,11 +662,16 @@ The Collector's ingest and egress edges are the boundary line. The boundary is n
 a wall, it is a design lever: pulling something across it is a decision you make on
 purpose, with a reason.
 
-**The habit that makes the rule work.** Every ADR in this repo names a **revisit
+**The habit that makes the rule work.** Every ADR in this repo settles its **revisit
 trigger**: the condition under which the decision should be reopened. Grafana stays
 on SQLite until we need HA. The gateway stays a Deployment until we need node-local
 data. Helm stays Kustomize-free until a chart hardcodes a field with no escape
 hatch.
+
+A few decisions settle it the other way, and say so in those words: no revisit
+expected, with the reason. The LGTM stack, ArgoCD from day one, and the datasource
+sidecar are all like this. That is a real answer, not a blank one. Each explains
+what *would* reopen it, and why nothing here is heading there.
 
 A decision with a written revisit trigger is scoped to today's constraints without
 becoming permanent by accident. It stops premature building at one end, and stale,

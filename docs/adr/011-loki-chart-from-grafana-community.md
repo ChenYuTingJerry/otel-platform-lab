@@ -44,3 +44,9 @@ Do not use `grafana/loki`.
 - Unlike the Tempo case, `grafana/loki` is not deprecated, so older tutorials
   pointing at it are not "wrong", just the frozen line. This ADR records why we
   still diverged.
+- Revisit trigger: the same one as ADR 008, plus one case that only applies
+  here. Because `grafana/loki` was never flagged deprecated, it can plausibly
+  become the maintained line again. If it starts shipping a newer appVersion
+  than `grafana-community/loki`, the consistency argument for the community repo
+  weakens. Reopen it then for Loki and Tempo together, not for Loki alone, since
+  consistency across the two backends is half the reason for this decision.

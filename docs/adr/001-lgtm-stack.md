@@ -32,3 +32,9 @@ backends (S3-compatible), which keeps the ops story consistent.
   in-cluster options or the components' built-in single-node modes.
 - We take a dependency on the Grafana Labs ecosystem. This is acceptable for
   a learning lab and reflects a mainstream production choice.
+- No revisit trigger expected, and that is a deliberate answer rather than a
+  gap. Each backend sits behind the Collector (ADR 002), so swapping one out is
+  a per-signal decision made in its own ADR, not a reopening of this one. What
+  would reopen this decision is dropping Grafana as the shared query and
+  dashboard layer, because that shared layer is the reason the four were chosen
+  together. Nothing in the lab points that way.

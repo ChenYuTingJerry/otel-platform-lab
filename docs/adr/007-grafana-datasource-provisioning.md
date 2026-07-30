@@ -60,3 +60,10 @@ backends exist.
 - The sidecar loads datasources at runtime, so they can appear a few seconds
   after the ConfigMap does. Verification waits for the Tempo datasource through
   the Grafana API rather than assuming it is there the instant the pod is up.
+- No revisit trigger expected while the stack stays an app-of-apps. The sidecar
+  is what lets a backend ship its own datasource, and that is what makes each
+  Application a complete unit. Every backend since Tempo has used it. What would
+  reopen this is the shape above changing: one chart owning all of Grafana's
+  provisioning, or a Grafana that cannot watch ConfigMaps (a hosted one, for
+  example). Then the datasources move inline and Grafana's values become the
+  shared file again.
