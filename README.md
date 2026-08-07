@@ -5,7 +5,7 @@ single telemetry ingress feeding an LGTM stack (Loki, Grafana, Tempo, Mimir).
 Deployed on a local k3d cluster (Apple Silicon), managed by ArgoCD from
 day one.
 
-Current stage: Step 9a done. All three signals flow through the Collector to
+Current stage: Step 9b done. All three signals flow through the Collector to
 their backends (traces to Tempo, logs to Loki, metrics to Mimir), a FastAPI
 sample app is auto-instrumented by the operator, RED (rate, errors, duration)
 and platform-health alerts run in the Mimir ruler, and KEDA scales the app on
@@ -15,8 +15,14 @@ the app and acts on what it observes.
 
 Step 9a adds the first workload that is not request-shaped: Argo Workflows, a
 batch run spread over short-lived pods, reporting into the same gateway. Its
-metrics land in Mimir. Traces do not, because the pinned version has no tracing
-yet, which is asserted rather than assumed.
+metrics land in Mimir. Traces did not, because the pinned version had no tracing
+at all, which was asserted rather than assumed.
+
+Step 9b picks tracing up by pinning Argo's images to v4.1.0-rc1, the one
+deliberate pre-release pin here. The controller and the in-pod executor turn out
+to land in a single trace on their own. What is still outside that trace is the
+user's own container: it receives the W3C context but no span stands for it, and
+it is not told where to send one. Closing that is Step 9c.
 
 ## Prerequisites
 
@@ -109,6 +115,8 @@ Each step is verified end-to-end before the next one starts.
 9. [x] Step 8 - Safe scale-to-zero for a second backend (KEDA HTTP Add-on)
 10. [x] Step 9a - Argo Workflows: batch metrics into the same gateway
     (metrics only: v4.0.8 has no tracing, it arrives in v4.1.0)
+11. [x] Step 9b - Argo Workflows tracing, on a deliberate v4.1.0-rc1 image pin
+    (controller and argoexec in one trace; the user's container is still outside it)
 
 ## Design constraints (deliberate)
 

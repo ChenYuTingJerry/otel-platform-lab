@@ -245,6 +245,7 @@ decision and the reason in one line.
 | ADR | Decision | Why |
 |-----|----------|-----|
 | [022](adr/022-batch-telemetry-via-argo-workflows.md) | Observe batch work through Argo Workflows, metrics first | First workload that is not request-shaped; reuses the existing gateway (upstream's guide wants remote write and a second Collector). Tracing deferred: the pinned appVersion does not have it |
+| [023](adr/023-argo-tracing-on-a-pinned-release-candidate.md) | Pin Argo's images to v4.1.0-rc1 to get tracing | The only deliberate pre-release pin here. Controller and argoexec land in one trace; the gap is the user's own container, which gets `TRACEPARENT` but no span and no OTLP endpoint |
 
 ## Deliberate boundaries
 

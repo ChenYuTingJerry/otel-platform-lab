@@ -63,6 +63,9 @@ help:
 	@echo "  make verify-step7      - assert KEDA scales sample-api up under load, back down after"
 	@echo "  make verify-step8      - assert offpeak-api rests at 0, wakes on request, rests again"
 	@echo "  make verify-step9a     - assert a workflow runs and its telemetry reaches Mimir + Tempo"
+	@echo "  make verify-step9b     - assert Argo tracing on the RC pin: controller + argoexec in one trace"
+	@echo "                           (no 'make step9b': it is a values edit that Argo CD syncs, so"
+	@echo "                            'make step9a' already brings it up)"
 	@echo "  make test-rules        - unit-test the RED + platform rules with promtool (local)"
 	@echo "  make verify-injection  - assert the webhook injects into a fresh pod"
 	@echo
@@ -497,7 +500,7 @@ test-rules:
 	  exit $$status
 
 ## Tests: assert the expected state of each step. Non-zero exit on failure.
-.PHONY: verify verify-step0 verify-step1 verify-step2a verify-step2b verify-step2c verify-step2d verify-step2e verify-step3 verify-step4a verify-step4b verify-step5a verify-step5b verify-step5c verify-step5d verify-step6a verify-step6b verify-step7 verify-step8 verify-step9a verify-injection
+.PHONY: verify verify-step0 verify-step1 verify-step2a verify-step2b verify-step2c verify-step2d verify-step2e verify-step3 verify-step4a verify-step4b verify-step5a verify-step5b verify-step5c verify-step5d verify-step6a verify-step6b verify-step7 verify-step8 verify-step9a verify-step9b verify-injection
 verify:
 	@./scripts/verify.sh all
 verify-step0:
@@ -538,6 +541,8 @@ verify-step8:
 	@./scripts/verify.sh step8
 verify-step9a:
 	@./scripts/verify.sh step9a
+verify-step9b:
+	@./scripts/verify.sh step9b
 verify-injection:
 	@./scripts/verify.sh injection
 

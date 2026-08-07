@@ -52,6 +52,7 @@ Status at a glance:
 | Step 7 — Autoscale the app on request rate (KEDA Prometheus scaler) | Done (verified on k3d via Argo) |
 | Step 8 — Safe scale-to-zero for a second backend (KEDA HTTP Add-on) | Done (verified on k3d via Argo) |
 | Step 9a — Argo Workflows batch metrics into the gateway | Done (verified on k3d via Argo; metrics only, tracing not in the pinned version) |
+| Step 9b — Argo Workflows tracing on a v4.1.0-rc1 image pin | Staged (rc1 behaviour verified in a throwaway namespace; live Argo run pending a push) |
 
 A full clean rebuild runs the done steps in order. The OTel Operator (Step 2a)
 has no build target of its own: the root app-of-apps picks it up during
@@ -1143,3 +1144,63 @@ Acceptance criteria:
 - [x] The RED aggregate still holds only `demo/` jobs (batch work cannot fire app alerts).
 - [x] No `TRACEPARENT` on the workflow pod and no Argo spans in Tempo, asserted, because v4.0.8 has no tracing.
 - [x] `make verify-step9a` green (12/12) and full `make verify` green (99/99).
+
+Those last two absence checks were a tripwire, and Step 9b fired it. They have
+moved to `verify_step9b`, so `verify_step9a` is now about batch metrics only.
+
+## Step 9b — Argo Workflows tracing on a v4.1.0-rc1 image pin (Staged)
+
+Step 9a could not test tracing because v4.0.8 has none. Step 9b pins Argo's
+images to **v4.1.0-rc1** to get it. There is no GA and no chart for v4.1.x, so
+this is an image pin through the chart's `images.tag`, deliberately marked as a
+release candidate. See [ADR 023](adr/023-argo-tracing-on-a-pinned-release-candidate.md).
+
+There is no `make step9b`. The change is a values edit that Argo CD syncs
+through the existing `argo-workflows` Application, so `make step9a` already
+brings it up.
+
+```
+make verify-step9b
+```
+
+### How rc1 was checked before it reached git
+
+Argo CD syncs from `main` with selfHeal and there is one cluster, so a values
+change cannot be tried by editing the running resource. rc1 was instead
+installed under a second Helm release name in a throwaway namespace, with a
+traces-only endpoint so its metrics could not collide with the live controller's
+`job="workflows-controller"` series. That namespace and its cluster-scoped roles
+were removed afterwards; the `argo` namespace was never touched.
+
+### What that run showed
+
+- Tracing turns itself on from the endpoint variable alone. The controller logs
+  `Starting OTLP tracing exporter protocol=grpc`.
+- The controller and argoexec land in **one** trace: argoexec's per-pod spans
+  hang under the controller's `createWorkflowPod`. Argo propagates context
+  across the pod boundary by itself.
+- `TRACEPARENT` reaches every container, `main` included.
+- Volume is modest: ~0.45 spans/sec for the controller, ~0.06 for argoexec, and
+  44 to 79 spans for a small two-step workflow.
+
+### What it did not show, which is Step 9c
+
+- `runMainContainer` is listed in rc1's span list but is never emitted, for a
+  `container:` template or a `script:` one.
+- The span `TRACEPARENT` points at is **not in the trace**. Checked by decoding
+  the header and searching the trace for that span id.
+- The `main` container gets no OTLP endpoint. `executor.env` reaches argoexec's
+  init and wait containers only.
+
+### Checks
+
+- [x] Controller Deployment runs `workflow-controller:v4.1.0-rc1`.
+- [x] The controller passes `argoexec:v4.1.0-rc1` as `--executor-image`.
+- [x] A Workflow from `batch-demo` reaches `Succeeded`.
+- [x] `TRACEPARENT` is on the `main` container and carries a 32-char trace id.
+- [x] That trace is in Tempo and holds both `workflows-controller` and `argoexec` spans.
+- [x] The span `TRACEPARENT` names is absent from the trace (Step 9c flips this).
+- [x] `main` has no OTLP endpoint (Step 9c must supply one).
+- [x] `span_metrics` sees `argoexec` as its own job, which is what gives
+      `verify_step9a`'s RED-aggregate check something real to exclude.
+- [ ] `make verify-step9b` green against the live Argo sync, and full `make verify` green.

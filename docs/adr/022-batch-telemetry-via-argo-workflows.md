@@ -145,12 +145,13 @@ the absence of tracing rather than assume it.
   `kubectl port-forward`. The UI is kept because comparing what it shows against
   the telemetry is how the value of controller-side spans gets judged in the next
   step.
-- **Revisit trigger.** When v4.1.0 leaves release candidate, upgrade and pick up
-  tracing, W3C context propagation into the workflow pod, and argoexec's per-pod
-  spans. The executor endpoint is already wired, so nothing else needs to change
-  to receive them. That upgrade also makes the real open question testable: does
-  telemetry from a pod that lives for seconds get flushed before the process
-  exits?
+- **Revisit trigger, since acted on. See ADR 023.** This said to upgrade when
+  v4.1.0 leaves release candidate, and pick up tracing, W3C context propagation
+  into the workflow pod, and argoexec's per-pod spans. Step 9b acted on it
+  early, pinning the rc1 images rather than waiting for GA, because the wait
+  bought a version number and no new facts. The predictions here held: the
+  executor endpoint needed no change, and all three arrived. ADR 023 records
+  what rc1 does and, more usefully, the two things it does not do.
 - **Deliberately not built.** Model-quality metrics. Argo's custom workflow
   metrics could carry a final score cheaply, but system behaviour and model
   quality are different measurements with different cardinality profiles, and

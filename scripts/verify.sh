@@ -912,9 +912,10 @@ EOF
   # the outcome rather than the absence of one particular job, so this keeps
   # working as more non-app emitters are added.
   #
-  # On v4.0.8 Argo emits no spans at all (see below), so this cannot yet be
-  # proven against Argo specifically. The promtool suite covers that case
-  # directly; this check guards the live aggregate.
+  # Since Step 9b this check has teeth. On v4.0.8 Argo emitted no spans at all,
+  # so there was no second source to exclude and the check could only pass
+  # vacuously. On v4.1.0-rc1 both `workflows-controller` and `argoexec` show up
+  # as job groups in the raw span metrics, so the filter is now doing real work.
   local red_jobs
   red_jobs=$(curl -s -u "admin:${GRAFANA_PW}" -G \
     "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
@@ -924,31 +925,138 @@ EOF
   red_foreign=$(printf '%s\n' "$red_jobs" | grep -v '^demo/' | grep -v '^$' | tr '\n' ' ')
   assert_eq "the RED aggregate holds only demo/ jobs" "" "${red_foreign% }"
 
-  # Tracing does not exist in this version, and that is asserted, not assumed.
+  # Tracing is NOT checked here. Step 9a ran on v4.0.8, which has no tracing
+  # code at all, so this function asserted its absence as an upgrade tripwire.
+  # Step 9b pinned the images to v4.1.0-rc1 and the tripwire fired as designed.
+  # All tracing assertions now live in verify_step9b, which keeps 9a about what
+  # 9a delivered: batch metrics, and keeping batch out of the app RED aggregate.
+}
+
+verify_step9b() {
+  echo "Step 9b - Argo Workflows tracing (v4.1.0-rc1):"
+
+  # The RC pin. Deliberate, and the one pre-release image in the repo, so assert
+  # it rather than trusting that the values file still says what it said.
+  local img
+  img=$($KUBECTL -n argo get deploy argo-workflows-workflow-controller \
+    -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null)
+  assert_eq "controller runs the pinned RC image" \
+    "quay.io/argoproj/workflow-controller:v4.1.0-rc1" "$img"
+
+  # The executor image is not a container spec, it is a controller flag.
+  local execimg
+  execimg=$($KUBECTL -n argo get deploy argo-workflows-workflow-controller \
+    -o jsonpath='{.spec.template.spec.containers[0].args}' 2>/dev/null)
+  assert_contains "controller hands argoexec the same RC tag" \
+    "quay.io/argoproj/argoexec:v4.1.0-rc1" "$execimg"
+
+  # Run one workflow and follow its trace. Same generateName pattern as 9a so
+  # repeated runs do not collide.
+  $KUBECTL -n argo delete workflow -l verify=step9b --ignore-not-found >/dev/null 2>&1
+  local wf
+  wf=$($KUBECTL -n argo create -o jsonpath='{.metadata.name}' -f - <<'EOF' 2>/dev/null
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: verify-step9b-
+  namespace: argo
+  labels:
+    verify: step9b
+spec:
+  workflowTemplateRef:
+    name: batch-demo
+EOF
+)
+  if [ -n "${wf:-}" ]; then pass "submitted a workflow from batch-demo ($wf)"; else fail "submitted a workflow from batch-demo"; fi
+
+  local phase="unknown"
+  if [ -n "${wf:-}" ]; then
+    for attempt in $(seq 1 40); do
+      phase=$($KUBECTL -n argo get workflow "$wf" -o jsonpath='{.status.phase}' 2>/dev/null)
+      case "$phase" in Succeeded|Failed|Error) break ;; esac
+      sleep 6
+    done
+  fi
+  assert_eq "the workflow reaches Succeeded" "Succeeded" "$phase"
+
+  # W3C context reaches the pod. This is the check that was asserted ABSENT in
+  # 9a. Argo writes it with its own carrier, which uppercases the key, so the
+  # variable is TRACEPARENT and not `traceparent`.
   #
-  # Chart 1.0.23 pins appVersion v4.0.8, where util/telemetry/tracing.go and
-  # carrier.go are absent; they first appear in v4.1.0-rc1. So there are no
-  # controller spans, workflow pods carry no TRACEPARENT, and argoexec emits
-  # nothing. Asserting the absence keeps this honest and turns the check into
-  # the upgrade signal: when v4.1.x lands, these three flip and fail loudly,
-  # which is exactly when the trace-joining work should start.
+  # It lands on every container, including `main`. That matters: `main` is the
+  # user's code, so the context is available to a workload that wants to join.
   local tp=""
   if [ -n "${wf:-}" ]; then
     tp=$($KUBECTL -n argo get pods -l "workflows.argoproj.io/workflow=$wf" \
-      -o jsonpath='{.items[*].spec.containers[*].env[?(@.name=="TRACEPARENT")].value}' 2>/dev/null)
+      -o jsonpath='{.items[0].spec.containers[?(@.name=="main")].env[?(@.name=="TRACEPARENT")].value}' 2>/dev/null)
   fi
-  assert_eq "no TRACEPARENT on the workflow pod (v4.0.8 has no tracing)" "" "${tp:-}"
+  assert_contains "TRACEPARENT reaches the main container" "00-" "${tp:-}"
 
-  local tr_resp
-  tr_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
-    "${GRAFANA_URL}/api/datasources/proxy/uid/tempo/api/search" \
-    --data-urlencode 'q={ resource.service.name=~"workflows-controller|argo.*" }' \
-    --data-urlencode 'limit=5' 2>/dev/null)
-  assert_not_contains "no Argo spans in Tempo yet (v4.0.8 has no tracing)" \
-    '"traceID"' "${tr_resp:-}"
+  # Pull the trace id out of the W3C header: version-traceid-spanid-flags.
+  local traceid="" parentspan=""
+  if [ -n "${tp:-}" ]; then
+    traceid=$(printf '%s' "$tp" | cut -d- -f2)
+    parentspan=$(printf '%s' "$tp" | cut -d- -f3)
+  fi
+  assert_eq "the trace id is 32 hex chars" "32" "$(printf '%s' "$traceid" | wc -c | tr -d ' ')"
 
-  echo "  [NOTE] tracing arrives in v4.1.0. On upgrade, the two absence checks above"
-  echo "         will fail on purpose: that is the signal to build the trace-joining step."
+  # The trace itself. Tempo needs a moment after the workflow ends, because the
+  # controller's span processor batches.
+  local trace="{}"
+  for attempt in $(seq 1 12); do
+    trace=$(curl -s -u "admin:${GRAFANA_PW}" \
+      "${GRAFANA_URL}/api/datasources/proxy/uid/tempo/api/traces/${traceid}" 2>/dev/null)
+    case "$trace" in *'"spans"'*) break ;; *) trace="{}" ;; esac
+    sleep 10
+  done
+  assert_contains "the workflow's trace is in Tempo" '"spans"' "$trace"
+
+  # Both sides of the pod boundary are in ONE trace. The controller emits
+  # `workflow` / `node` / `createWorkflowPod`; argoexec emits its per-pod spans
+  # from inside the workflow pod and they hang under createWorkflowPod. So Argo
+  # already propagates context across the boundary on its own.
+  assert_contains "controller spans are in the trace" '"workflows-controller"' "$trace"
+  assert_contains "argoexec spans join the same trace" '"argoexec"' "$trace"
+
+  # THE GAP, asserted rather than assumed, same tripwire habit as 9a.
+  #
+  # TRACEPARENT points at a span that Argo never emits. Upstream's docs draw a
+  # workload span in the hierarchy and then never send it, and that is exactly
+  # what this checks: the parent span id handed to the workload is absent from
+  # the trace. So a workload that extracts the context becomes the child of a
+  # span that does not exist.
+  #
+  # Closing that is Step 9c. When it is closed, this assertion flips and fails
+  # on purpose, which is the signal that the workload span now exists.
+  local parent_b64=""
+  if [ -n "${parentspan:-}" ]; then
+    parent_b64=$(python3 -c "import base64,binascii,sys;print(base64.b64encode(binascii.unhexlify(sys.argv[1])).decode())" "$parentspan" 2>/dev/null)
+  fi
+  if [ -n "${parent_b64:-}" ]; then
+    assert_not_contains "the span TRACEPARENT points at is not emitted (9c closes this)" \
+      "$parent_b64" "$trace"
+  else
+    fail "could not decode the TRACEPARENT span id"
+  fi
+
+  # The other half of the 9c problem: the user's container is told WHERE it sits
+  # in the trace but not WHERE TO SEND spans. executor.env reaches argoexec's
+  # init and wait containers only, never `main`.
+  local mainep=""
+  if [ -n "${wf:-}" ]; then
+    mainep=$($KUBECTL -n argo get pods -l "workflows.argoproj.io/workflow=$wf" \
+      -o jsonpath='{.items[0].spec.containers[?(@.name=="main")].env[?(@.name=="OTEL_EXPORTER_OTLP_ENDPOINT")].value}' 2>/dev/null)
+  fi
+  assert_eq "main gets no OTLP endpoint (9c must supply one)" "" "${mainep:-}"
+
+  # Argo's spans must not reach the app RED aggregate. verify_step9a asserts the
+  # aggregate itself; this asserts the precondition that makes that check real,
+  # namely that Argo is now a genuine second span source.
+  local jobs
+  jobs=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+    "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
+    --data-urlencode 'query=count by (job) (traces_span_metrics_calls_total)' 2>/dev/null)
+  assert_contains "span metrics see argoexec as its own job" '"argoexec"' "$jobs"
 }
 
 case "${1:-all}" in
@@ -971,14 +1079,15 @@ case "${1:-all}" in
   step7)  verify_step7 ;;
   step8)  verify_step8 ;;
   step9a) verify_step9a ;;
+  step9b) verify_step9b ;;
   injection) verify_injection ;;
   all)    verify_step0; echo; verify_step1; echo; verify_step2a; echo; verify_step2b; echo; \
           verify_step2c; echo; verify_step2d; echo; verify_step2e; echo; verify_step3; echo; \
           verify_step4a; echo; verify_step4b; echo; \
           verify_step5a; echo; verify_step5b; echo; verify_step5c; echo; verify_step5d; echo; \
           verify_step6a; echo; verify_step6b; echo; verify_step7; echo; verify_step8; echo; \
-          verify_step9a; echo; verify_injection ;;
-  *) echo "usage: $0 [step0|step1|step2a|step2b|step2c|step2d|step2e|step3|step4a|step4b|step5a|step5b|step5c|step5d|step6a|step6b|step7|step8|step9a|injection|all]" >&2; exit 2 ;;
+          verify_step9a; echo; verify_step9b; echo; verify_injection ;;
+  *) echo "usage: $0 [step0|step1|step2a|step2b|step2c|step2d|step2e|step3|step4a|step4b|step5a|step5b|step5c|step5d|step6a|step6b|step7|step8|step9a|step9b|injection|all]" >&2; exit 2 ;;
 esac
 
 echo

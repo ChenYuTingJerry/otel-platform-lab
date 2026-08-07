@@ -17,22 +17,53 @@
 ## a second Collector by docs/adr/002 and docs/adr/009. Only its env-var contract
 ## is reused. See docs/adr/022.
 ##
-## SCOPE ON THIS VERSION: metrics only. Chart 1.0.23 pins appVersion v4.0.8, and
-## v4.0.8 has no tracing at all: util/telemetry/tracing.go and carrier.go do not
-## exist in that tag, they first appear in v4.1.0-rc1 (released one day later).
-## So the controller emits OTLP metrics and no spans, workflow pods carry no
-## TRACEPARENT, and argoexec emits nothing. All confirmed on a live cluster,
-## after the docs suggested otherwise.
+## Step 9a ran this on v4.0.8 with metrics only, because v4.0.8 has no tracing
+## code at all: util/telemetry/tracing.go and carrier.go do not exist at that
+## tag. Step 9b pins the images forward to pick tracing up. See images.tag below
+## for that decision and its revisit trigger.
 ##
-## The trap worth remembering: readthedocs "latest" tracks the main branch, not
-## the released version. The tracing docs and the context-propagation code they
-## describe are real, just not in any stable release yet. Check source at the
-## TAG you are pinning, not on main.
+## The trap worth remembering from 9a: readthedocs "latest" tracks the main
+## branch, not the released version. An earlier session read the tracing docs,
+## concluded the feature was there, and pinned a version that did not have it.
+## Check source at the TAG you are pinning, not on main.
+
+## RELEASE CANDIDATE, ON PURPOSE. This is the one deliberate pre-release pin in
+## the repo, and it is a pin on the IMAGES, not on the chart.
 ##
-## Revisit trigger: v4.1.0 leaves release-candidate. Then tracing, W3C context
-## into the workflow pod, and argoexec's per-pod spans all become available, and
-## the trace-joining work this lab deferred can start. Nothing else needs to
-## change to pick it up; the executor endpoint below is already in place.
+## Why images and not a chart bump: argo-helm has not published a chart for
+## v4.1.x. Chart 1.0.23 is still the latest and still carries appVersion v4.0.8.
+## The images exist though (workflow-controller, argoexec and argocli all have
+## v4.1.0-rc1 on quay.io), and this chart's images.tag defaults to
+## .Chart.AppVersion while controller/executor/server each default to it. So one
+## key moves all three.
+##
+## Why an RC rather than waiting for GA: tracing first appears in v4.1.0-rc1,
+## and everything this step exists to look at (controller spans, W3C context
+## into the workflow pod, argoexec's per-pod spans) is unreachable without it.
+## Waiting would buy a version number, not a fact.
+##
+## Nothing else changes to enable tracing. rc1's NewTracing() switches the
+## exporter on when OTEL_EXPORTER_OTLP_ENDPOINT or the _TRACES_ variant is set,
+## and defaults to gRPC. Both are already set on the controller and the executor
+## below, from Step 9a. Flipping this tag IS the enablement.
+##
+## The cost, worth stating rather than discovering: the CRDs stay behind. The
+## chart's CRD install Job downloads from crds.upgradeJob.crdBaseURL, which
+## defaults to the CHART's release tag, not the appVersion. So the controller
+## runs rc1 against v4.0.8-era CRDs. Fine for tracing, which adds no CRD fields,
+## but any new v4.1 Workflow field is unreachable until the chart catches up.
+##
+## Also note chart 1.0.23 has no key for rc1's tracing config (only metricsConfig
+## and telemetryConfig, both about the Prometheus scrape endpoint). rc1 supports
+## TracingModifier{Disabled, DisableChildren, DisabledAttributes} to turn
+## individual spans off, but there is no path to it through this chart version.
+##
+## Revisit trigger: v4.1.0 leaves release-candidate. Then DELETE this key and
+## move to a chart whose appVersion is v4.1.x, which also fixes the CRD skew
+## above. This block is the reminder; do not let the RC become permanent by
+## accident.
+images:
+  tag: v4.1.0-rc1
 
 ## CRDs are left at the chart default (crds.install and crds.full both true),
 ## which is NOT how KEDA does it here, so the difference is worth explaining.
@@ -139,16 +170,26 @@ controller:
 ## The executor is argoexec, which runs as the init and wait containers inside
 ## every workflow pod.
 ##
-## On v4.0.8 this endpoint has NO observable effect: argoexec emits nothing.
-## Verified live, by running a workflow and finding no executor job in Mimir at
-## all. Its per-pod spans (runInitContainer / runMainContainer /
-## runWaitContainer) are part of the tracing work that does not exist in this
-## version (see the chart pin above).
+## This endpoint did nothing on v4.0.8: argoexec emitted nothing at all, checked
+## live by running a workflow and finding no executor job in Mimir. Step 9b is
+## the upgrade that gives it an effect, and the effect is bigger than expected:
+## argoexec's spans land in the SAME trace as the controller's, hanging under
+## the controller's createWorkflowPod span. Argo propagates context across the
+## pod boundary by itself, through the TRACEPARENT env var it writes.
 ##
-## It is kept anyway, for two reasons. Upstream's telemetry docs say to set the
-## endpoint on the workload containers as well as the controller, so this is the
-## documented shape rather than an invention. And it is what starts working on
-## the upgrade to v4.1.x, with no second change needed.
+## Observed on rc1 for a two-step workflow: runInitContainer (with stageFiles,
+## loadArtifacts) and runWaitContainer (with waitWorkload, saveLogs,
+## saveArtifacts, captureScriptResult, createTaskResult, patchTaskResult).
+##
+## Two things this env does NOT do, both load-bearing for Step 9c:
+##
+##   - runMainContainer is listed in Argo's traces_list.go but is never emitted,
+##     for a `container:` template or a `script:` one. There is no span standing
+##     for the user's own code.
+##   - This env reaches argoexec's init and wait containers only. The `main`
+##     container gets TRACEPARENT but NOT the OTLP endpoint, so user code is
+##     told where it sits in the trace and not where to send spans. Whatever
+##     supplies the SDK in 9c has to supply the endpoint too.
 executor:
   env:
     - name: OTEL_EXPORTER_OTLP_ENDPOINT

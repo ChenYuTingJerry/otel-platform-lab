@@ -723,7 +723,7 @@ Every scenario above compresses an ADR or two. When the compressed version is no
 enough:
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) for the runtime and GitOps diagrams, and a
-  one-line summary of all 22 decisions.
+  one-line summary of all 23 decisions.
 - [`signal-strategy.md`](signal-strategy.md) for how logs, metrics, and traces
   divide the work.
 - [`adr/`](adr/) for the full context, the alternatives that were rejected, and the
