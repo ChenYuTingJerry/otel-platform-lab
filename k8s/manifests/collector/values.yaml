@@ -241,9 +241,17 @@ config:
     ## Both readers are listed on purpose. Helm REPLACES lists rather than
     ## merging them, so writing only the periodic one here would silently delete
     ## the chart's default pull endpoint on 8888. That endpoint costs nothing and
-    ## is the fastest way to read these counters during an incident: port-forward
-    ## and curl, with no dependency on the very pipeline you are debugging. The
-    ## periodic reader is for the durable, queryable copy in Mimir.
+    ## reads these counters without going through the pipeline you are debugging,
+    ## which is the whole point when the pipeline is the suspect.
+    ##
+    ## Note how to actually reach it, because the obvious way does not work: it
+    ## binds to ${env:MY_POD_IP}, not to localhost, and 8888 is not in the
+    ## container's declared ports. So `kubectl port-forward` to localhost gets
+    ## nothing. Reach it from inside the cluster against the pod IP, for example
+    ## `kubectl -n observability run probe --rm -i --image=curlimages/curl -- \
+    ## curl -s http://<pod-ip>:8888/metrics`. Verified: 46 otelcol_ metrics.
+    ##
+    ## The periodic reader below is the durable, queryable copy in Mimir.
     telemetry:
       metrics:
         readers:

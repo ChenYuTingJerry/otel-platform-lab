@@ -410,10 +410,15 @@ verify_step4b() {
   assert_contains "the Collector reports its own metrics into Mimir" \
     '"metric"' "$self_resp"
 
+  # Deliberately NOT a span counter. otelcol_receiver_accepted_spans_total does
+  # not exist until a span has actually been received, so straight after a
+  # collector restart it is absent and an assertion on it flakes. This one is
+  # always present once the periodic reader has fired even once, because the
+  # self-metrics themselves travel the metrics pipeline and get counted.
   local drop_resp
   drop_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
     "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
-    --data-urlencode 'query=otelcol_receiver_accepted_spans_total' 2>/dev/null)
+    --data-urlencode 'query=otelcol_processor_incoming_items_total' 2>/dev/null)
   assert_contains "the Collector's throughput counters are queryable" \
     '"metric"' "$drop_resp"
 }
