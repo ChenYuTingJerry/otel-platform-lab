@@ -57,10 +57,18 @@ its own receiver keeps them ordinary.
 
 ## Consequences
 
-- **Verified on a running collector, not just rendered.** A throwaway collector
-  with this config started cleanly and its metrics reached Mimir as
-  `job="otelcol-k8s"` with the Kubernetes attributes already promoted by ADR
-  014's `promote_otel_resource_attributes`, so pod and namespace are real labels.
+- **Verified on a running collector, not just rendered**, first on a throwaway
+  one and then on the live sync. Metrics reach Mimir as `job="otelcol-k8s"` with
+  the Kubernetes attributes already promoted by ADR 014's
+  `promote_otel_resource_attributes`, so pod and namespace are real labels.
+  `make verify` is 112/112 with the two new assertions in `verify_step4b`.
+- **Both readers are kept, and that is not cosmetic.** Helm replaces lists
+  rather than merging them, so declaring only the periodic reader silently
+  deleted the chart's default Prometheus pull endpoint on 8888. That endpoint is
+  worth keeping precisely because it does not travel the pipeline being
+  debugged. Reaching it is not obvious: it binds to the pod IP, not localhost,
+  and 8888 is not a declared container port, so `kubectl port-forward` gets
+  nothing. Curl it from inside the cluster against the pod IP.
 - **The counters that matter only appear once they have counted something.** With
   no traffic, only process and queue gauges arrive. `receiver_accepted`,
   `receiver_refused` and `exporter_sent` show up on first use, and

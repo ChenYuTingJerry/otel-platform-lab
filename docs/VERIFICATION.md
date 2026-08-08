@@ -45,7 +45,7 @@ Status at a glance:
 | Step 2e — One trace queryable end to end | Done (verified on k3d) |
 | Step 3 — Loki (logs pipeline + trace correlation both ways) | Done (data path verified on k3d) |
 | Step 4a — Mimir backend + Grafana datasource | Done (verified on k3d via Argo) |
-| Step 4b — Metrics pipeline (span metrics + direct metrics) | Done (verified on k3d via Argo) |
+| Step 4b — Metrics pipeline (span metrics + direct metrics, plus the Collector's own) | Done (verified on k3d via Argo; self-metrics added later by ADR 024) |
 | Step 5 — App RED alerting (ruler + Alertmanager) + RED dashboard | Done (verified on k3d via Argo) |
 | Step 6a — Platform self-health (k8s_cluster metrics + alerts + dashboard) | Done (verified on k3d via Argo) |
 | Step 6b — Opt-in node-local log-filtering agent (DaemonSet) | Done (verified on k3d via Argo) |
