@@ -197,6 +197,56 @@ config:
       tls:
         insecure: true
   service:
+    ## The Collector's own metrics, pushed into its own OTLP receiver.
+    ##
+    ## Why this exists: every buffer on the path from an SDK to a backend is
+    ## bounded and in memory, so this pipeline drops data under pressure by
+    ## design. The counters that say how much (otelcol_processor_refused_*,
+    ## otelcol_exporter_send_failed_*, queue size) have always been produced and
+    ## nothing was reading them, so every drop was silent. The component most
+    ## likely to lose data was the one component not reporting into the system.
+    ## That is the same "nothing watches the watcher" problem as docs/adr/018,
+    ## one layer further in.
+    ##
+    ## Push, not scrape. The Collector can expose these in Prometheus format for
+    ## something to scrape, and that would mean turning on the prometheus
+    ## receiver, which docs/adr/002 and docs/adr/014 both argue against. A
+    ## periodic OTLP reader keeps the OTLP-only model intact and needs no new
+    ## component.
+    ##
+    ## The endpoint is its own gRPC receiver, so these metrics take the normal
+    ## metrics pipeline: they get deployment.environment from the resource
+    ## processor and are batched like everything else. Sending them straight to
+    ## Mimir would skip both.
+    ##
+    ## The honest caveat, worth stating rather than discovering: these metrics
+    ## ride the same pipeline they describe. Under memory pressure the limiter
+    ## refuses them too, so the moment the drop counters matter most is the
+    ## moment they are least likely to arrive. A truly independent path would
+    ## have to leave the process, which is the dead-man's-switch problem in
+    ## docs/adr/018 and needs a receiver outside the failure domain. This is
+    ## still a large improvement on nothing.
+    ##
+    ## A trap found while proving this works, and it changes how you alert on it:
+    ## the throughput counters do not exist until the thing they count happens
+    ## once. A collector with no traffic reports only process and queue gauges;
+    ## receiver_accepted / receiver_refused / exporter_sent appear on first use,
+    ## and exporter_send_failed only after a first failure. So an absent() rule
+    ## on a drop counter is meaningless, and "no series" cannot tell healthy
+    ## apart from not-collecting. Alert on rate(...) > 0 for the drop counters,
+    ## and use a metric that always exists (otelcol_process_uptime_seconds_total)
+    ## to prove the reporting path itself is alive.
+    ##
+    ## interval is in MILLISECONDS. 30000 matches k8s_cluster's 30s.
+    telemetry:
+      metrics:
+        readers:
+          - periodic:
+              interval: 30000
+              exporter:
+                otlp:
+                  protocol: grpc
+                  endpoint: http://localhost:4317
     pipelines:
       ## Traces go to Tempo, and the same spans feed the span_metrics connector,
       ## which turns them into RED metrics for the metrics pipeline below.

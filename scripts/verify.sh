@@ -390,6 +390,32 @@ verify_step4b() {
     '"metric"' "$span_resp"
   assert_contains "Mimir returns the app counter (dice_rolls_total)" \
     '"metric"' "$dice_resp"
+
+  # The Collector reports on itself (docs/adr/024). Two assertions, because the
+  # two families behave differently and only one of them is safe to rely on.
+  #
+  # uptime always exists once the reader is running, so it proves the reporting
+  # path itself is alive. The throughput counters only exist after the thing
+  # they count has happened at least once, so they prove data is actually being
+  # accounted for. Asserting only the second would fail on an idle collector;
+  # asserting only the first would pass even if nothing were being counted.
+  local self_resp="empty"
+  for attempt in $(seq 1 12); do
+    self_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+      "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
+      --data-urlencode 'query=otelcol_process_uptime_seconds_total' 2>/dev/null)
+    case "$self_resp" in *'"metric"'*) break ;; *) self_resp="empty" ;; esac
+    sleep 10
+  done
+  assert_contains "the Collector reports its own metrics into Mimir" \
+    '"metric"' "$self_resp"
+
+  local drop_resp
+  drop_resp=$(curl -s -u "admin:${GRAFANA_PW}" -G \
+    "${GRAFANA_URL}/api/datasources/proxy/uid/mimir/api/v1/query" \
+    --data-urlencode 'query=otelcol_receiver_accepted_spans_total' 2>/dev/null)
+  assert_contains "the Collector's throughput counters are queryable" \
+    '"metric"' "$drop_resp"
 }
 
 verify_injection() {
@@ -1018,26 +1044,53 @@ EOF
   assert_contains "controller spans are in the trace" '"workflows-controller"' "$trace"
   assert_contains "argoexec spans join the same trace" '"argoexec"' "$trace"
 
-  # THE GAP, asserted rather than assumed, same tripwire habit as 9a.
+  # The context handed to the workload is anchored to a REAL span, not a phantom.
   #
-  # TRACEPARENT points at a span that Argo never emits. Upstream's docs draw a
-  # workload span in the hierarchy and then never send it, and that is exactly
-  # what this checks: the parent span id handed to the workload is absent from
-  # the trace. So a workload that extracts the context becomes the child of a
-  # span that does not exist.
+  # An earlier draft of this step asserted the opposite, on the strength of one
+  # pre-push smoke run, and the first live run disproved it. TRACEPARENT points
+  # at the controller's `createWorkflowPod` span, which is emitted and which
+  # already parents argoexec's runInitContainer and runWaitContainer. So a
+  # workload that extracts the context becomes a well-formed sibling of those
+  # two. Nothing dangles.
   #
-  # Closing that is Step 9c. When it is closed, this assertion flips and fails
-  # on purpose, which is the signal that the workload span now exists.
-  local parent_b64=""
+  # This is asserted because it is the precondition for Step 9c: joining is only
+  # worth building if the parent it joins to actually exists.
+  #
+  # Parsed rather than grepped, on purpose. A substring match cannot tell an
+  # EMITTED span id from one merely referenced as some other span's parent, and
+  # those are exactly the two cases this check exists to separate. Tempo returns
+  # ids base64-encoded, not hex, which is the detail that produced the wrong
+  # conclusion in the first place.
+  local parent_name=""
   if [ -n "${parentspan:-}" ]; then
-    parent_b64=$(python3 -c "import base64,binascii,sys;print(base64.b64encode(binascii.unhexlify(sys.argv[1])).decode())" "$parentspan" 2>/dev/null)
+    parent_name=$(printf '%s' "$trace" | python3 -c '
+import base64, binascii, json, sys
+want = base64.b64encode(binascii.unhexlify(sys.argv[1])).decode()
+try:
+    doc = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for b in doc.get("batches", []):
+    for ss in b.get("scopeSpans", []):
+        for s in ss.get("spans", []):
+            if s.get("spanId") == want:
+                print(s.get("name", "?"))
+                sys.exit(0)
+' "$parentspan" 2>/dev/null)
   fi
-  if [ -n "${parent_b64:-}" ]; then
-    assert_not_contains "the span TRACEPARENT points at is not emitted (9c closes this)" \
-      "$parent_b64" "$trace"
-  else
-    fail "could not decode the TRACEPARENT span id"
-  fi
+  assert_eq "TRACEPARENT points at an emitted createWorkflowPod span" \
+    "createWorkflowPod" "${parent_name:-<not emitted>}"
+
+  # THE REAL GAP, asserted rather than assumed, same tripwire habit as 9a.
+  #
+  # `runMainContainer` is in rc1's traces_list.go and is never emitted, for a
+  # `container:` template or a `script:` one. So the trace covers everything
+  # around the user's code and nothing standing for the code itself.
+  #
+  # Closing that is Step 9c. When it is closed this assertion fails on purpose,
+  # which is the signal that a span for the workload now exists.
+  assert_not_contains "no span stands for the user's own code (9c closes this)" \
+    '"runMainContainer"' "$trace"
 
   # The other half of the 9c problem: the user's container is told WHERE it sits
   # in the trace but not WHERE TO SEND spans. executor.env reaches argoexec's

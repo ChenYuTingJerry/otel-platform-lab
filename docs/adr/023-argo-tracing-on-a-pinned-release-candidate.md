@@ -38,8 +38,14 @@ Flipping the tag is the enablement.
 
 ## What rc1 actually does, verified on a running controller
 
-Checked in a throwaway namespace before the change went to git, because Argo CD
-syncs from `main` with selfHeal and there is only one cluster.
+First checked in a throwaway namespace before the change went to git, because
+Argo CD syncs from `main` with selfHeal and there is only one cluster, then
+re-checked against the live sync. **One claim from the pre-push run did not
+survive that second check**, and it is corrected below rather than quietly
+dropped: the pre-push run concluded that `TRACEPARENT` pointed at a span Argo
+never emits. It does not. The live run showed it points at `createWorkflowPod`,
+which is emitted. A single smoke run was not enough evidence for a claim that
+shaped the next step's design.
 
 - **The controller and argoexec land in one trace.** The controller emits
   `workflow` (root), `node`, `reconcileWorkflow`, `podReconciliation`,
@@ -50,9 +56,19 @@ syncs from `main` with selfHeal and there is only one cluster.
   its custom carrier writes.
 - **`TRACEPARENT` reaches every container, including `main`.** The user's own
   code can see where it sits in the trace.
-- **Volume is modest.** About 0.45 spans/sec for the controller and 0.06 for
-  argoexec, and 44 to 79 spans for a small two-step workflow. The reconcile
-  spans are per workflow, not per controller loop, which was the thing to check.
+- **It points at a real span.** The parent id in that header is the controller's
+  `createWorkflowPod`, verified by decoding the header and finding that span id
+  in the trace. That span already parents argoexec's `runInitContainer` and
+  `runWaitContainer`, so a workload that extracts the context becomes a
+  well-formed sibling of those two. **Nothing dangles, which makes Step 9c
+  simpler than expected**: the join target exists, so the work is only about
+  producing a span and having somewhere to send it.
+- **Volume is modest, and the two emitters have different shapes.** The
+  controller runs at roughly 0.3 to 0.5 spans/sec on a quiet lab cluster.
+  argoexec is **bursty, and zero when nothing is running**, because it only
+  exists inside workflow pods. One two-step run of the sample template produced
+  87 spans. The thing worth checking was whether the reconcile spans fire per
+  controller loop; they do not, they are per workflow.
 - Trace resource attributes are richer than the metrics ones: `host.name`,
   `os.description` and similar, on top of `service.name`. Metrics carried only
   `job` and `deployment_environment`.
@@ -62,12 +78,6 @@ syncs from `main` with selfHeal and there is only one cluster.
 - **`runMainContainer` is never emitted.** It is listed in rc1's
   `traces_list.go`, but no such span arrives, for a `container:` template or a
   `script:` one. There is no span standing for the user's own code.
-- **`TRACEPARENT` points at a span that is never sent.** The parent span id
-  handed to the workload is absent from the trace, checked directly by decoding
-  the header and searching the trace for that id. Upstream's docs draw a
-  workload span in the hierarchy and then never emit it; this is that gap, seen
-  from the outside. A workload that extracts the context becomes the child of a
-  span that does not exist.
 - **The `main` container gets no OTLP endpoint.** `executor.env` reaches
   argoexec's init and wait containers only. So user code is told where it sits
   and not where to send anything. Whatever supplies the SDK in Step 9c has to

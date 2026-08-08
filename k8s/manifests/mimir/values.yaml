@@ -146,3 +146,21 @@ mimir:
       ## convention every Prometheus user and Grafana's shipped RED dashboards
       ## expect (`rate(..._total[5m])`). See docs/adr/014.
       otel_metric_suffixes_enabled: true
+
+      ## Retention. Mimir's default is 0, which means keep forever, and that
+      ## default was in force here until an audit caught it: Tempo and Loki both
+      ## set 24h, and metrics, the one signal whose volume grows with label
+      ## cardinality rather than with traffic, had no expiry at all. Exactly the
+      ## wrong signal to leave unbounded.
+      ##
+      ## 7d, not 24h, and the asymmetry is deliberate. Traces and logs are
+      ## per-event, so their cost tracks traffic and a day is enough to debug
+      ## what just happened. Metrics are aggregate and cheap per sample, and
+      ## their whole value is comparison over time: a RED dashboard with a day of
+      ## history cannot show you last week's normal. Different cost curves earn
+      ## different retention, which is the point worth carrying elsewhere.
+      ##
+      ## Revisit trigger: if local disk becomes the constraint, cut this before
+      ## cutting cardinality. Retention is the blunt lever and it needs nobody to
+      ## change any code; dropping a label changes what you can ask forever.
+      compactor_blocks_retention_period: 7d

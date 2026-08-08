@@ -13,6 +13,9 @@ kubeconfig.local
 # Local Argo password dumps (in case we redirect `make argo-password` to a file)
 *.password
 
+# Private interview/practice notes; never publish from this repo
+notes/local/
+
 # Python / uv (sample apps under apps/; the venv is built locally or in Docker)
 .venv/
 __pycache__/

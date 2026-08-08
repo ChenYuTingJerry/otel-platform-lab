@@ -319,11 +319,26 @@ a Collector that only received OTLP. It is read-only, with no write verbs, and i
 is the same access kube-state-metrics would have needed anyway. But it is a change
 worth stating rather than sliding past.
 
-**The gap, stated out loud.** There is **no dead-man's switch**. These platform
-alerts run inside the platform they watch. The rules live in the Mimir ruler and
-depend on the Collector and Mimir being up. So they catch a single service failing.
-They cannot catch the platform failing as a whole. If Mimir dies, the alerts die
-with it.
+**The same question, one layer further in.** "Is every service healthy" includes the
+Collector, and for a long time this platform could not answer that about itself. The
+Collector counts everything it refuses, fails to send, and queues, and **nothing was
+reading any of those counters**, so every drop the pipeline made was silent. It now
+pushes its own metrics through its own OTLP receiver
+([ADR 024](adr/024-collector-self-observability-via-otlp-push.md)). Worth noticing
+how the gap survived: the counters existed, the dashboards looked fine, and nobody
+had asked the specific question "who reports on the reporter".
+
+That fix also carries its own trap. Those counters do not exist until the thing they
+count happens once, so an `absent()` rule on a drop counter is meaningless, and "no
+series" cannot tell healthy apart from not-collecting. Alert on `rate(...) > 0`, and
+keep one metric that always exists to prove the path is alive.
+
+**The gap that is still open, stated out loud.** There is **no dead-man's switch**.
+These platform alerts run inside the platform they watch. The rules live in the Mimir
+ruler and depend on the Collector and Mimir being up. So they catch a single service
+failing. They cannot catch the platform failing as a whole. If Mimir dies, the alerts
+die with it. The self-metrics above do not change this: they ride the same pipeline
+they describe, so under real pressure they are refused along with everything else.
 
 This is the "who watches the watchers" problem, and the standard fix is known:
 emit one alert that always fires, let it flow the whole pipeline out to a receiver
@@ -723,7 +738,7 @@ Every scenario above compresses an ADR or two. When the compressed version is no
 enough:
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) for the runtime and GitOps diagrams, and a
-  one-line summary of all 23 decisions.
+  one-line summary of all 24 decisions.
 - [`signal-strategy.md`](signal-strategy.md) for how logs, metrics, and traces
   divide the work.
 - [`adr/`](adr/) for the full context, the alternatives that were rejected, and the

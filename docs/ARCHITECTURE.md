@@ -246,6 +246,7 @@ decision and the reason in one line.
 |-----|----------|-----|
 | [022](adr/022-batch-telemetry-via-argo-workflows.md) | Observe batch work through Argo Workflows, metrics first | First workload that is not request-shaped; reuses the existing gateway (upstream's guide wants remote write and a second Collector). Tracing deferred: the pinned appVersion does not have it |
 | [023](adr/023-argo-tracing-on-a-pinned-release-candidate.md) | Pin Argo's images to v4.1.0-rc1 to get tracing | The only deliberate pre-release pin here. Controller and argoexec land in one trace; the gap is the user's own container, which gets `TRACEPARENT` but no span and no OTLP endpoint |
+| [024](adr/024-collector-self-observability-via-otlp-push.md) | The Collector pushes its own metrics into its own OTLP receiver | Its drop counters existed and nothing read them, so every drop was silent. Push keeps the OTLP-only model; a scrape would have settled ADR 018's deferred question as a side effect |
 
 ## Deliberate boundaries
 

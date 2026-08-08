@@ -1148,7 +1148,7 @@ Acceptance criteria:
 Those last two absence checks were a tripwire, and Step 9b fired it. They have
 moved to `verify_step9b`, so `verify_step9a` is now about batch metrics only.
 
-## Step 9b — Argo Workflows tracing on a v4.1.0-rc1 image pin (Staged)
+## Step 9b — Argo Workflows tracing on a v4.1.0-rc1 image pin (Done)
 
 Step 9a could not test tracing because v4.0.8 has none. Step 9b pins Argo's
 images to **v4.1.0-rc1** to get it. There is no GA and no chart for v4.1.x, so
@@ -1180,15 +1180,30 @@ were removed afterwards; the `argo` namespace was never touched.
   hang under the controller's `createWorkflowPod`. Argo propagates context
   across the pod boundary by itself.
 - `TRACEPARENT` reaches every container, `main` included.
-- Volume is modest: ~0.45 spans/sec for the controller, ~0.06 for argoexec, and
-  44 to 79 spans for a small two-step workflow.
+- Volume is modest, and the two emitters differ in shape: the controller runs at
+  roughly 0.3 to 0.5 spans/sec on a quiet cluster, while argoexec is bursty and
+  drops to zero when no workflow is running, because it only exists inside
+  workflow pods. One two-step run produced 87 spans.
+
+### One conclusion the live run overturned
+
+The pre-push run concluded that the span `TRACEPARENT` points at is never
+emitted, and that a workload joining the context would end up parented to
+nothing. **The first live run disproved it.** The header points at the
+controller's `createWorkflowPod` span, which is emitted and which already
+parents argoexec's `runInitContainer` and `runWaitContainer`. A workload that
+extracts the context becomes a well-formed sibling of those two.
+
+Kept here rather than edited away, because the lesson is reusable: one smoke run
+in a throwaway namespace was treated as settled fact, and it shaped the design of
+the next step before anything re-checked it. The assertion has been inverted to
+check that the parent really is in the trace, since that is the precondition
+Step 9c depends on.
 
 ### What it did not show, which is Step 9c
 
 - `runMainContainer` is listed in rc1's span list but is never emitted, for a
-  `container:` template or a `script:` one.
-- The span `TRACEPARENT` points at is **not in the trace**. Checked by decoding
-  the header and searching the trace for that span id.
+  `container:` template or a `script:` one. Nothing stands for the user's code.
 - The `main` container gets no OTLP endpoint. `executor.env` reaches argoexec's
   init and wait containers only.
 
@@ -1199,7 +1214,8 @@ were removed afterwards; the `argo` namespace was never touched.
 - [x] A Workflow from `batch-demo` reaches `Succeeded`.
 - [x] `TRACEPARENT` is on the `main` container and carries a 32-char trace id.
 - [x] That trace is in Tempo and holds both `workflows-controller` and `argoexec` spans.
-- [x] The span `TRACEPARENT` names is absent from the trace (Step 9c flips this).
+- [x] `TRACEPARENT` points at a span that really is in the trace (`createWorkflowPod`).
+- [x] No `runMainContainer` span exists (Step 9c flips this).
 - [x] `main` has no OTLP endpoint (Step 9c must supply one).
 - [x] `span_metrics` sees `argoexec` as its own job, which is what gives
       `verify_step9a`'s RED-aggregate check something real to exclude.
