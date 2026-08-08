@@ -238,9 +238,20 @@ config:
     ## to prove the reporting path itself is alive.
     ##
     ## interval is in MILLISECONDS. 30000 matches k8s_cluster's 30s.
+    ## Both readers are listed on purpose. Helm REPLACES lists rather than
+    ## merging them, so writing only the periodic one here would silently delete
+    ## the chart's default pull endpoint on 8888. That endpoint costs nothing and
+    ## is the fastest way to read these counters during an incident: port-forward
+    ## and curl, with no dependency on the very pipeline you are debugging. The
+    ## periodic reader is for the durable, queryable copy in Mimir.
     telemetry:
       metrics:
         readers:
+          - pull:
+              exporter:
+                prometheus:
+                  host: ${env:MY_POD_IP}
+                  port: 8888
           - periodic:
               interval: 30000
               exporter:
