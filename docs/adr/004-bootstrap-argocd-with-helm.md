@@ -11,7 +11,7 @@ hand from the Makefile. We considered two ways to run that install:
 - `helm upgrade --install` with a values file.
 - Kustomize's Helm chart inflation (`kustomize build --enable-helm | kubectl
   apply -f -`), with the chart vendored into git. This is the pattern used in
-  our other project, camino.
+  our other project, idp-platform-lab (called camino when this ADR was written).
 
 The difference that matters: Kustomize inflation uses Helm only as a
 build-time template renderer. No Helm release is stored in the cluster.
@@ -93,10 +93,10 @@ Install ArgoCD with `helm upgrade --install` from the Makefile (`make
 argocd`), values in `k8s/argocd/install/values.yaml`. Do not vendor the chart.
 Do not use Kustomize Helm inflation for the bootstrap.
 
-This decision is about this repo's constraints, not about camino being right or
-wrong. Camino's Kustomize+Helm choice fits camino's own constraints. If those
+This decision is about this repo's constraints, not about idp-platform-lab being
+right or wrong. Its Kustomize+Helm choice fits its own constraints. If those
 constraints ever appear here (multiple environments, CI applying the bootstrap,
-a need for offline builds, or a deliberate choice to match camino's house
+a need for offline builds, or a deliberate choice to match that repo's house
 style), revisit this. The switch is mechanical: replace the helm install with a
 kustomization.yaml using `helmCharts` and change the Makefile target.
 
@@ -156,3 +156,42 @@ the whole stack) deliberately, and record it. Two operational preconditions:
 ArgoCD needs `kustomize.buildOptions: --enable-helm` in its config to inflate
 charts, and any hook-dependent chart (cert-manager is the likely one here) must be
 rendered and checked, because inflation turns Helm hooks into plain manifests.
+
+## Addendum (2026-08): the counter-example was renamed, then it switched sides
+
+Two updates to the record, kept here rather than edited into the reasoning
+above.
+
+**The name.** The repo referred to as camino is now `idp-platform-lab`. The
+camino repo is superseded and should not be cited.
+
+**The example no longer holds.** The Context section describes Kustomize
+inflation "with the chart vendored into git" and names that repo as the live
+example of it. Both halves have since stopped being true.
+
+It never vendored: `.gitignore` excluded `infra/argocd/charts/`, so the chart
+was a local cache. It paid inflation's costs (no Helm release, hooks flattened
+into plain manifests) and collected only the tool-consistency benefit, not the
+reproducibility one. Auditing that gap is what prompted the review.
+
+It has now moved to `helm upgrade --install`, recorded in its own ADR-016, which
+cross-references this one. So the two labs agree, reached by the same criteria
+from different starting points: here Kustomize would have been the odd tool out
+among Helm-source Applications; there the patching ability was simply never
+used.
+
+The criteria in "When to use which" are unaffected, and are what decided both.
+What this addendum retires is only the example.
+
+**The rule that came out of it.** State it plainly, because it is the reusable
+part: **plain Helm with layered values files is the default; Kustomize is an
+exception handler, not a base layer.** Reach for inflation when you have hit a
+field the chart's values cannot reach, and confirm that by rendering the chart
+first. Adding a Kustomize layer pre-emptively treats an exception tool as
+standard architecture, and every routine change then pays for a capability that
+is not being used.
+
+This does not contradict "Half-way is the worst option" above. That warns
+against heterogeneity *within one layer*: a single Kustomize app among
+Helm-source Applications. Different layers using different tools is division of
+labour, and is fine.
