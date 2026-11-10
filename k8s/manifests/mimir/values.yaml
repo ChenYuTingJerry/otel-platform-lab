@@ -41,9 +41,9 @@ compactor:
 
 ## Step 5: metrics alerting. The ruler evaluates our Prometheus rules (loaded by
 ## mimirtool, see k8s/manifests/mimir/rules/), and the bundled Alertmanager routes
-## the alerts that fire. Storage for both is auto-wired to the bundled MinIO
-## (the mimir-ruler bucket) because minio.enabled is true, so no *_storage config
-## is needed here. See docs/adr/017.
+## the alerts that fire. Storage for both is set explicitly in structuredConfig
+## below (ruler_storage, alertmanager_storage), on Garage. Until ADR 025 the chart
+## wired them to its bundled MinIO on its own. See docs/adr/017 and docs/adr/025.
 ##
 ## Workload kinds are the chart's choice, not ours: the ruler is a Deployment
 ## (stateless, it reads rules from object storage), the Alertmanager is a
@@ -85,11 +85,14 @@ metadata-cache:
 results-cache:
   enabled: false
 
-## Bundled object storage. Mimir always stores its blocks in an object store,
+## No bundled object storage. Mimir always stores its blocks in an object store,
 ## and in distributed mode a filesystem is not an option, because the components
-## do not share a disk (see docs/adr/013).
+## do not share a disk (see docs/adr/013). The bundled MinIO is off because MinIO
+## stopped publishing images, so a fresh cluster could not pull it. Garage
+## (k8s/manifests/garage) replaces it, wired in structuredConfig below. See
+## docs/adr/025.
 minio:
-  enabled: true
+  enabled: false
 
 ## The ingest-storage write buffer: distributor -> Kafka -> ingester. A single
 ## broker in demo mode, as the chart ships it. This is a buffer inside Mimir's
@@ -113,6 +116,36 @@ mimir:
     ## Turn off anonymous usage reporting, same as Tempo and Loki.
     usage_stats:
       enabled: false
+
+    ## Object storage on Garage (docs/adr/025). The connection lives once in
+    ## `common`; each store below only picks its prefix.
+    ##
+    ## One bucket for all three stores, split by storage_prefix. Garage creates
+    ## exactly one bucket at start (`--default-bucket`), and Mimir allows a shared
+    ## bucket as long as blocks do not share a path with the ruler or the
+    ## Alertmanager. It refuses to start if they do.
+    ##
+    ## The key is lab-only and matches k8s/manifests/garage/secret.yaml.
+    ## region must match Garage's s3_region, or every request fails its
+    ## signature check. Path-style URLs, because Garage only does virtual-hosted
+    ## style when root_domain resolves, and in-cluster it does not.
+    common:
+      storage:
+        backend: s3
+        s3:
+          endpoint: garage.observability.svc.cluster.local:3900
+          region: garage
+          bucket_name: mimir
+          access_key_id: GK62adcf88a974126c3403e5cf
+          secret_access_key: 9ecc21ebaac9f31cc7929e65534042d6c18f46cc6c3c43de50b1c1dad1202196
+          insecure: true
+          bucket_lookup_type: path
+    blocks_storage:
+      storage_prefix: blocks
+    ruler_storage:
+      storage_prefix: ruler
+    alertmanager_storage:
+      storage_prefix: alertmanager
 
     limits:
       ## Under OTLP, Mimir does not turn resource attributes into metric labels.

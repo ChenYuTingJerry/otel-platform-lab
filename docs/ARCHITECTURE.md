@@ -148,6 +148,7 @@ one.
 | Tempo | `observability` | Traces backend | `grafana-community/tempo` (ADR 008) |
 | Loki | `observability` | Logs backend | `grafana-community/loki` (ADR 011) |
 | Mimir | `observability` | Metrics backend + ruler + Alertmanager | `grafana/mimir-distributed` (ADR 013, 017) |
+| Garage | `observability` | S3-compatible object store for Mimir's blocks, rules and Alertmanager state | raw manifests, single node (ADR 025) |
 | Grafana | `observability` | Query and visualisation | `grafana/grafana` (ADR 006, 007) |
 | alert-sink | `observability` | Webhook that logs fired alerts | raw manifests (ADR 017) |
 | KEDA | `keda` | Autoscaler: scales the app on its request rate | `kedacore/keda` (ADR 020) |
@@ -247,6 +248,7 @@ decision and the reason in one line.
 | [022](adr/022-batch-telemetry-via-argo-workflows.md) | Observe batch work through Argo Workflows, metrics first | First workload that is not request-shaped; reuses the existing gateway (upstream's guide wants remote write and a second Collector). Tracing deferred: the pinned appVersion does not have it |
 | [023](adr/023-argo-tracing-on-a-pinned-release-candidate.md) | Pin Argo's images to v4.1.0-rc1 to get tracing | The only deliberate pre-release pin here. Controller and argoexec land in one trace; the gap is the user's own container, which gets `TRACEPARENT` but no span and no OTLP endpoint |
 | [024](adr/024-collector-self-observability-via-otlp-push.md) | The Collector pushes its own metrics into its own OTLP receiver | Its drop counters existed and nothing read them, so every drop was silent. Push keeps the OTLP-only model; a scrape would have settled ADR 018's deferred question as a side effect |
+| [025](adr/025-object-storage-after-minio-images-went-away.md) | Garage replaces the bundled MinIO as Mimir's object store | MinIO stopped publishing images, so a fresh cluster could not pull it. Pinning keeps an image from changing, not from disappearing |
 
 ## Deliberate boundaries
 

@@ -1,0 +1,19 @@
+## Garage S3 API inside the cluster. Mimir's storage endpoint is
+## garage.observability.svc.cluster.local:3900 (ADR 025).
+##
+## Only the S3 port is exposed. RPC (3901) is node-to-node traffic and there is
+## one node. The admin port (3903) is only used by the probes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: garage
+  namespace: observability
+  labels:
+    app: garage
+spec:
+  selector:
+    app: garage
+  ports:
+    - name: s3
+      port: 3900
+      targetPort: s3

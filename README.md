@@ -141,3 +141,5 @@ lab is easy to reset.
 
 - Grafana admin password: `otel-lab-admin` (also in `k8s/manifests/grafana/values.yaml`)
 - Argo admin password: auto-generated on first install, see `make argo-password`
+- Garage S3 key and RPC secret for Mimir's object store: in
+  `k8s/manifests/garage/secret.yaml` and Mimir's values (ADR 025)

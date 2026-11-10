@@ -120,3 +120,15 @@ trigger below).
   fallback is monolithic single-binary Mimir (`-target=all`, filesystem storage,
   no Kafka, no MinIO, one pod). We did not take it now because it hides the
   microservice topology this lab is meant to show.
+
+## Addendum (2026-10): the object store is Garage, not MinIO
+
+The bundled MinIO named above is gone. MinIO stopped publishing images, so a
+fresh cluster could not pull it, even at the pinned tag. Garage replaces it, as a
+single-node StatefulSet outside the chart, and Mimir's storage is now set in
+`structuredConfig` instead of being wired by the chart. See ADR 025.
+
+The decision in this ADR does not change: still `mimir-distributed`, still
+ingest storage, still not filesystem storage. Read "MinIO" in the diagrams above
+as "the object store". The monolithic fallback in the revisit trigger stays the
+first option if the object store causes trouble again.

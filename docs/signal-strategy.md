@@ -85,7 +85,7 @@ How Mimir plugs into the rest of the lab:
   └────────────────────────────────────┘         │
                                                   v
         ┌──────────────────── mimir-gateway ─────────────────────┐
-        │  distributor -> Kafka -> ingester -> MinIO (blocks)     │
+        │  distributor -> Kafka -> ingester -> Garage (blocks)    │
         │  querier / store-gateway / compactor                    │
         └─────────────────────────────────────────────────────────┘
                             ^

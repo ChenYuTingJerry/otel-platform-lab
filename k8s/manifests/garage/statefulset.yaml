@@ -1,0 +1,110 @@
+## Garage, the S3-compatible object store behind Mimir (ADR 025).
+##
+## Plain manifests, not the Garage Helm chart. The chart is only shipped inside
+## the Garage source repo, defaults to an amd64-only image, and hard-codes the
+## server args, so it cannot pass `--default-bucket`. One single-node
+## StatefulSet is simple enough to write out.
+##
+## `--single-node` sets up a one-node cluster layout on start, so there is no
+## `garage layout assign/apply` step. `--default-bucket` creates the key and the
+## bucket from the GARAGE_DEFAULT_* variables (see secret.yaml). Both are
+## idempotent: on a restart they find the layout, key and bucket already there.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: garage
+  namespace: observability
+  labels:
+    app: garage
+spec:
+  replicas: 1
+  serviceName: garage
+  selector:
+    matchLabels:
+      app: garage
+  template:
+    metadata:
+      labels:
+        app: garage
+    spec:
+      ## The image is FROM scratch: one static binary, no shell, no user entry.
+      ## fsGroup makes the volumes writable for uid 1000.
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        fsGroup: 1000
+      containers:
+        - name: garage
+          ## Multi-arch image (amd64 and arm64). Pinned to a release tag.
+          image: dxflrs/garage:v2.4.1
+          command: [/garage]
+          args:
+            - server
+            - --single-node
+            - --default-bucket
+          envFrom:
+            - secretRef:
+                name: garage
+          ports:
+            - name: s3
+              containerPort: 3900
+            - name: rpc
+              containerPort: 3901
+            - name: admin
+              containerPort: 3903
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: admin
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: admin
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/garage.toml
+              subPath: garage.toml
+              readOnly: true
+            - name: meta
+              mountPath: /var/lib/garage/meta
+            - name: data
+              mountPath: /var/lib/garage/data
+      volumes:
+        - name: config
+          secret:
+            secretName: garage
+            items:
+              - key: garage.toml
+                path: garage.toml
+  ## Metadata (the LMDB database) and data (the blocks) on separate volumes, as
+  ## Garage recommends. Sizes are lab-sized: Mimir keeps 7 days of a few series.
+  volumeClaimTemplates:
+    - metadata:
+        name: meta
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 256Mi
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 2Gi

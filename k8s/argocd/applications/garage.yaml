@@ -1,0 +1,37 @@
+## Argo Application: Garage, the S3-compatible object store behind Mimir.
+##
+## Raw manifests (Secret + StatefulSet + Service) under k8s/manifests/garage,
+## applied with directory.recurse like alert-sink. It replaces the MinIO that the
+## Mimir chart used to bundle, because MinIO stopped publishing images and a fresh
+## cluster could no longer pull it. See docs/adr/025.
+##
+## sync-wave 0: before Mimir (wave 1), whose ingester, store-gateway, compactor,
+## ruler and Alertmanager all read and write this bucket. Mimir would retry until
+## Garage answers anyway, so the wave only removes start-up noise.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: garage
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: observability
+  source:
+    repoURL: https://github.com/ChenYuTingJerry/otel-platform-lab
+    targetRevision: main
+    path: k8s/manifests/garage
+    directory:
+      recurse: true
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

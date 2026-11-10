@@ -239,7 +239,7 @@ step3: bootstrap
 
 ## Step 4a: Mimir metrics backend + Grafana datasource. Applies the root app
 ## (idempotent); Argo discovers the mimir Application and syncs it. Mimir is the
-## heaviest backend (~12 pods incl. Kafka + MinIO), so the wait timeout is longer
+## heaviest backend (~12 pods incl. Kafka; its object store is Garage, ADR 025), so the wait timeout is longer
 ## than the other steps. Assumes Step 3 is up. sync-wave 1, a backend like Tempo
 ## and Loki, up before the Collector (wave 2).
 .PHONY: step4a
